@@ -14,6 +14,7 @@
 	import { canWriteIssues, session } from '#lib/auth/session.svelte.ts';
 	import { Issue } from 'loadsv';
 	import Drawer from '#lib/ui/Drawer.svelte';
+	import Markdown from '#lib/ui/Markdown.svelte';
 	import IssueSidebar from './IssueSidebar.svelte';
 
 	interface Props {
@@ -35,6 +36,19 @@
 		saving: boolean;
 		error: string | null;
 	}
+
+	interface ResolvedRefRow {
+		number: number;
+		title: string;
+		state: 'open' | 'closed' | 'pr' | 'missing';
+		href: string | null;
+	}
+
+	const openedFormatter = new Intl.DateTimeFormat(undefined, {
+		month: 'short',
+		day: 'numeric',
+		year: 'numeric'
+	});
 
 	let stateChange = $state<StateChange | null>(null);
 	let contentRoot = $state<HTMLElement | null>(null);
@@ -74,32 +88,29 @@
 		}
 	}
 
-	interface ResolvedRefRow {
-		number: number;
-		label: string;
-		href: string | null;
-	}
-
-	function resolveRows(repo: RepoData, refs: DependencyRef[]): ResolvedRefRow[] {
+	function resolveRows(repoData: RepoData, refs: DependencyRef[]): ResolvedRefRow[] {
 		return refs.map((ref) => {
-			const resolution = resolveRef(repo, ref.number);
+			const resolution = resolveRef(repoData, ref.number);
 			if (resolution.kind === 'issue') {
 				return {
 					number: ref.number,
-					label: `#${ref.number} (${resolution.issue.state})`,
+					title: resolution.issue.title,
+					state: resolution.issue.state,
 					href: resolution.issue.url
 				};
 			}
 			if (resolution.kind === 'pr') {
 				return {
 					number: ref.number,
-					label: `PR #${ref.number}`,
+					title: resolution.pr.title,
+					state: 'pr',
 					href: resolution.pr.url
 				};
 			}
 			return {
 				number: ref.number,
-				label: `#${ref.number} (missing)`,
+				title: 'Not available in this view',
+				state: 'missing',
 				href: null
 			};
 		});
@@ -112,15 +123,24 @@
 		return 'closed';
 	}
 
-	function prDotClass(pr: LinkedPR): string {
-		if (pr.draft === true) return 'bg-launch';
-		if (pr.state === 'open') return 'bg-positive';
-		if (pr.state === 'merged') return 'bg-brand';
-		return 'bg-quiet';
-	}
-
 	function daysAgo(iso: string): number {
 		return Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000));
+	}
+
+	function openedLabel(iso: string): string {
+		const date = new Date(iso);
+		if (Number.isNaN(date.getTime())) return 'unknown';
+		return openedFormatter.format(date);
+	}
+
+	function updatedLabel(iso: string): string {
+		const days = daysAgo(iso);
+		if (days === 0) return 'today';
+		if (days === 1) return 'yesterday';
+		if (days < 30) return `${days} days ago`;
+		const date = new Date(iso);
+		if (Number.isNaN(date.getTime())) return `${days} days ago`;
+		return `${openedFormatter.format(date)} (${days}d ago)`;
 	}
 
 	let blockedBy = $derived(issue && data ? resolveRows(data, issue.blockedBy) : []);
@@ -136,35 +156,47 @@
 
 {#snippet header()}
 	{#if issue}
-		<div class="flex flex-col gap-1.5">
-			<div class="flex items-center gap-2">
+		<div class="drawer-title-block">
+			<div class="drawer-eyebrow">
 				<span class="font-mono text-[11px] leading-none text-quiet tabular-nums">
 					#{issue.number}
 				</span>
-				{#if issue.state === 'closed'}
-					<span
-						class="font-mono text-[9.5px] leading-none font-medium tracking-[0.08em] text-muted uppercase"
-					>
-						closed
-					</span>
+				<span class="state-pill" data-state={issue.state}>{issue.state}</span>
+				{#if issue.comments > 0}
+					<span class="drawer-comments">{issue.comments} comments</span>
 				{/if}
 			</div>
 			<a
-				class="line-clamp-2 text-[15px] leading-snug font-semibold tracking-[-0.014em] text-ink decoration-warm underline-offset-2 hover:text-brand hover:underline"
+				class="drawer-title"
 				href={issue.url}
 				target="_blank"
 				rel="external noreferrer"
+				title={issue.title}
 			>
 				{issue.title}
 			</a>
-			<p class="font-mono text-[10px] leading-4 text-quiet">
-				by <span class="text-muted">{issue.author ? `@${issue.author}` : 'unknown'}</span>
-				· opened {daysAgo(issue.createdAt)}d ago · updated {daysAgo(issue.updatedAt)}d ago
-			</p>
+			<div class="drawer-byline">
+				{#if issue.author}
+					<span>
+						by <a
+							class="drawer-byline-link"
+							href={`https://github.com/${issue.author}`}
+							target="_blank"
+							rel="external noreferrer"
+						>
+							@{issue.author}
+						</a>
+					</span>
+					<span class="byline-dot" aria-hidden="true"></span>
+				{/if}
+				<span>opened {openedLabel(issue.createdAt)}</span>
+				<span class="byline-dot" aria-hidden="true"></span>
+				<span>updated {updatedLabel(issue.updatedAt)}</span>
+			</div>
 			{#each uniqueIterations(issue.iterations) as iteration (iterationKey(iteration))}
-				<p class="font-mono text-[10px] leading-4 text-quiet">
+				<p class="drawer-iteration">
 					iteration
-					<span class="text-muted">{iteration.title}</span>
+					<span>{iteration.title}</span>
 					{#if iterationRangeLabel(iteration)}
 						· {iterationRangeLabel(iteration)}
 					{/if}
@@ -248,123 +280,121 @@
 	label={issue ? `Issue #${issue.number}: ${issue.title}` : 'Issue details'}
 	header={issue && data ? header : undefined}
 	actions={issue && data ? actions : undefined}
+	width={460}
 >
 	{#if issue && data}
-		<div bind:this={contentRoot} class="flex flex-col gap-4 text-sm text-ink">
+		<div bind:this={contentRoot} class="drawer-content">
 			{#if stateError}
-				<p
-					class="rounded-lg border border-alert/25 bg-[#fff2f1] px-3 py-2 text-xs leading-relaxed text-[#a9272a]"
-					role="alert"
-				>
-					{stateError}
-				</p>
+				<p class="drawer-error" role="alert">{stateError}</p>
 			{/if}
 
 			{#key issue.number}
 				<IssueSidebar {issue} {owner} {repo} {canEdit} {open} {onupdated} />
 			{/key}
 
-			<section class="flex flex-col gap-1.5 text-[11.5px]">
-				<h2 class="font-mono text-[9px] font-medium tracking-[0.1em] text-quiet uppercase">
-					blocked by
-				</h2>
-				{#if blockedBy.length === 0}
-					<p class="text-quiet">—</p>
-				{:else}
-					{#each blockedBy as row (row.number)}
-						<div class="flex items-center gap-2">
-							{#if row.href}
-								<a
-									class="text-muted decoration-warm underline-offset-2 hover:text-brand hover:underline"
-									href={row.href}
-									target="_blank"
-									rel="external noreferrer"
-								>
-									{row.label}
-								</a>
-							{:else}
-								<span class="text-quiet">{row.label}</span>
-							{/if}
-						</div>
-					{/each}
-				{/if}
-			</section>
-
-			<section class="flex flex-col gap-1.5 text-[11.5px]">
-				<h2 class="font-mono text-[9px] font-medium tracking-[0.1em] text-quiet uppercase">
-					blocks
-				</h2>
-				{#if blocks.length === 0}
-					<p class="text-quiet">—</p>
-				{:else}
-					{#each blocks as row (row.number)}
-						<div class="flex items-center gap-2">
-							{#if row.href}
-								<a
-									class="text-muted decoration-warm underline-offset-2 hover:text-brand hover:underline"
-									href={row.href}
-									target="_blank"
-									rel="external noreferrer"
-								>
-									{row.label}
-								</a>
-							{:else}
-								<span class="text-quiet">{row.label}</span>
-							{/if}
-						</div>
-					{/each}
-				{/if}
-			</section>
-
-			<section class="flex flex-col gap-1.5">
-				<h2 class="font-mono text-[9px] font-medium tracking-[0.1em] text-quiet uppercase">
-					linked PRs
-				</h2>
-				{#if issue.linkedPRs.length === 0}
-					<p class="text-[11.5px] text-quiet">—</p>
-				{:else}
-					{#each issue.linkedPRs as pr (pr.number)}
-						<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-							<a
-								class="inline-flex items-center gap-1.5 text-[11.5px] text-muted hover:text-brand"
-								href={pr.url}
-								target="_blank"
-								rel="external noreferrer"
-							>
-								<span class="h-1.5 w-1.5 rounded-full {prDotClass(pr)}" aria-hidden="true"></span>
-								<span class="font-mono text-[9px] font-medium tracking-[0.06em] uppercase">
-									{prStatus(pr)}
-								</span>
-								<span class="font-mono text-[10px] tabular-nums">PR #{pr.number}</span>
-							</a>
-							{#if pr.author}
-								<span class="text-[10.5px] text-quiet">by @{pr.author}</span>
-							{/if}
-							{#if pr.crossRepository}
-								<span class="font-mono text-[9px] tracking-[0.04em] text-quiet uppercase">
-									cross-repo
-								</span>
-							{/if}
-							{#if pr.mergeStateUnknown}
-								<span class="font-mono text-[9px] tracking-[0.04em] text-quiet uppercase">
-									merge state unknown
-								</span>
-							{/if}
-						</div>
-					{/each}
-				{/if}
-			</section>
-
-			<section class="flex flex-col gap-1.5">
-				<h2 class="font-mono text-[9px] font-medium tracking-[0.1em] text-quiet uppercase">
-					description
-				</h2>
+			<section class="drawer-block">
+				<h2 class="drawer-block-title">Description</h2>
 				{#if issue.body.trim()}
-					<p class="text-[11.5px] leading-relaxed whitespace-pre-wrap text-muted">
-						{issue.body}
-					</p>
+					<Markdown source={issue.body} {owner} {repo} />
 				{:else}
-					<p class="text-[11.5px] text-quiet">No description.</p>
+					<p class="drawer-empty">No description provided.</p>
+				{/if}
+			</section>
+
+			<section class="drawer-block">
+				<h2 class="drawer-block-title">Blocked by</h2>
+				{#if blockedBy.length === 0}
+					<p class="drawer-empty">No blocking issues.</p>
+				{:else}
+					<ul class="ref-list">
+						{#each blockedBy as row (row.number)}
+							<li>
+								{#if row.href}
+									<a
+										class="ref-row"
+										href={row.href}
+										title={row.title}
+										target="_blank"
+										rel="external noreferrer"
+									>
+										<span class="ref-dot" data-state={row.state} aria-hidden="true"></span>
+										<span class="ref-number">#{row.number}</span>
+										<span class="ref-title">{row.title}</span>
+									</a>
+								{:else}
+									<span class="ref-row is-missing">
+										<span class="ref-dot" data-state={row.state} aria-hidden="true"></span>
+										<span class="ref-number">#{row.number}</span>
+										<span class="ref-title">{row.title}</span>
+									</span>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</section>
+
+			<section class="drawer-block">
+				<h2 class="drawer-block-title">Blocks</h2>
+				{#if blocks.length === 0}
+					<p class="drawer-empty">Does not block other issues.</p>
+				{:else}
+					<ul class="ref-list">
+						{#each blocks as row (row.number)}
+							<li>
+								{#if row.href}
+									<a
+										class="ref-row"
+										href={row.href}
+										title={row.title}
+										target="_blank"
+										rel="external noreferrer"
+									>
+										<span class="ref-dot" data-state={row.state} aria-hidden="true"></span>
+										<span class="ref-number">#{row.number}</span>
+										<span class="ref-title">{row.title}</span>
+									</a>
+								{:else}
+									<span class="ref-row is-missing">
+										<span class="ref-dot" data-state={row.state} aria-hidden="true"></span>
+										<span class="ref-number">#{row.number}</span>
+										<span class="ref-title">{row.title}</span>
+									</span>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</section>
+
+			<section class="drawer-block">
+				<h2 class="drawer-block-title">Linked pull requests</h2>
+				{#if issue.linkedPRs.length === 0}
+					<p class="drawer-empty">No linked pull requests.</p>
+				{:else}
+					<ul class="ref-list">
+						{#each issue.linkedPRs as pr (pr.number)}
+							<li>
+								<a class="ref-row pr-row" href={pr.url} target="_blank" rel="external noreferrer">
+									<span class="pr-state" data-state={prStatus(pr)}>{prStatus(pr)}</span>
+									<span class="ref-number">PR #{pr.number}</span>
+									<span class="ref-title">{pr.title}</span>
+									{#if pr.author}
+										<span class="pr-author">@{pr.author}</span>
+									{/if}
+								</a>
+								{#if pr.crossRepository || pr.mergeStateUnknown}
+									<p class="pr-note">
+										{pr.crossRepository ? 'Linked from another repository' : ''}
+										{#if pr.crossRepository && pr.mergeStateUnknown}
+											·
+										{/if}
+										{pr.mergeStateUnknown ? 'Merge state unavailable' : ''}
+									</p>
+								{/if}
+							</li>
+						{/each}
+					</ul>
 				{/if}
 			</section>
 		</div>
@@ -372,6 +402,287 @@
 </Drawer>
 
 <style>
+	.drawer-content {
+		display: flex;
+		flex-direction: column;
+		gap: 22px;
+		color: var(--color-ink);
+	}
+
+	.drawer-title-block {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding-right: 40px;
+	}
+
+	.drawer-eyebrow {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+
+	.state-pill {
+		display: inline-flex;
+		align-items: center;
+		height: 18px;
+		padding: 0 6px;
+		border: 1px solid var(--color-warm);
+		border-radius: 5px;
+		background: var(--color-canvas);
+		color: var(--color-muted);
+		font-family: var(--font-mono);
+		font-size: 9px;
+		font-weight: 500;
+		letter-spacing: 0.06em;
+		line-height: 1;
+		text-transform: uppercase;
+	}
+
+	.state-pill[data-state='open'] {
+		border-color: color-mix(in oklab, var(--color-positive) 30%, var(--color-warm));
+		background: color-mix(in oklab, var(--color-positive) 7%, var(--color-paper));
+		color: var(--color-positive);
+	}
+
+	.drawer-comments {
+		color: var(--color-quiet);
+		font-size: 11px;
+	}
+
+	.drawer-title {
+		color: var(--color-ink);
+		font-size: 17px;
+		font-weight: 600;
+		letter-spacing: -0.02em;
+		line-height: 1.32;
+		text-decoration: none;
+		text-wrap: pretty;
+	}
+
+	.drawer-title:hover {
+		text-decoration: underline;
+		text-decoration-color: var(--color-warm);
+		text-underline-offset: 3px;
+	}
+
+	.drawer-title:focus-visible {
+		border-radius: 4px;
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 3px;
+	}
+
+	.drawer-byline {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 6px;
+		color: var(--color-quiet);
+		font-size: 11.5px;
+		line-height: 1.4;
+	}
+
+	.drawer-byline-link {
+		color: var(--color-muted);
+		text-decoration: none;
+	}
+
+	.drawer-byline-link:hover {
+		color: var(--color-brand-deep);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+
+	.byline-dot {
+		width: 2px;
+		height: 2px;
+		border-radius: 999px;
+		background: var(--color-warm);
+	}
+
+	.drawer-iteration {
+		margin: 0;
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 10px;
+		line-height: 1.45;
+	}
+
+	.drawer-iteration span {
+		color: var(--color-muted);
+	}
+
+	.drawer-content :global(.drawer-block) {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.drawer-block-title {
+		margin: 0;
+		color: var(--color-quiet);
+		font-size: 10px;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		line-height: 1;
+		text-transform: uppercase;
+	}
+
+	.drawer-empty {
+		margin: 0;
+		color: var(--color-quiet);
+		font-size: 12.5px;
+		line-height: 1.5;
+	}
+
+	.drawer-error {
+		margin: 0;
+		padding: 10px 12px;
+		border: 1px solid color-mix(in oklab, var(--color-alert) 26%, var(--color-warm));
+		border-radius: 10px;
+		background: #fff2f1;
+		color: #a9272a;
+		font-size: 12px;
+		line-height: 1.45;
+	}
+
+	.ref-list {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.ref-row {
+		display: flex;
+		align-items: baseline;
+		gap: 7px;
+		width: 100%;
+		padding: 7px 8px;
+		border-radius: 8px;
+		color: var(--color-muted);
+		font-size: 12.5px;
+		line-height: 1.4;
+		text-decoration: none;
+		transition: background-color 120ms ease;
+	}
+
+	.ref-row:hover {
+		background: var(--color-chip);
+	}
+
+	.ref-row:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 1px;
+	}
+
+	.ref-row.is-missing {
+		color: var(--color-quiet);
+	}
+
+	.ref-dot {
+		flex: none;
+		width: 7px;
+		height: 7px;
+		margin-top: 4px;
+		border-radius: 999px;
+		background: var(--color-quiet);
+	}
+
+	.ref-dot[data-state='open'] {
+		background: var(--color-positive);
+	}
+
+	.ref-dot[data-state='closed'] {
+		background: #a3999b;
+	}
+
+	.ref-dot[data-state='pr'] {
+		background: var(--color-brand-strong);
+	}
+
+	.ref-dot[data-state='missing'] {
+		background: var(--color-warm);
+	}
+
+	.ref-number {
+		flex: none;
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.ref-title {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.pr-row {
+		align-items: center;
+		flex-wrap: wrap;
+		row-gap: 3px;
+	}
+
+	.pr-state {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		height: 17px;
+		padding: 0 5px;
+		border-radius: 4px;
+		background: var(--color-chip);
+		color: var(--color-muted);
+		font-family: var(--font-mono);
+		font-size: 8.5px;
+		font-weight: 500;
+		letter-spacing: 0.06em;
+		line-height: 1;
+		text-transform: uppercase;
+	}
+
+	.pr-state[data-state='open'] {
+		background: color-mix(in oklab, var(--color-positive) 10%, var(--color-paper));
+		color: var(--color-positive);
+	}
+
+	.pr-state[data-state='merged'] {
+		background: color-mix(in oklab, var(--color-brand) 10%, var(--color-paper));
+		color: var(--color-brand-deep);
+	}
+
+	.pr-state[data-state='draft'] {
+		background: color-mix(in oklab, var(--color-launch) 10%, var(--color-paper));
+		color: var(--color-launch);
+	}
+
+	.pr-row .ref-title {
+		white-space: normal;
+		flex: 1 1 100%;
+		order: 3;
+		color: var(--color-muted);
+		font-size: 12px;
+	}
+
+	.pr-author {
+		margin-left: auto;
+		color: var(--color-quiet);
+		font-size: 10.5px;
+	}
+
+	.pr-note {
+		margin: 1px 0 2px 8px;
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 9px;
+		line-height: 1.4;
+	}
+
 	.primary-action {
 		display: inline-flex;
 		height: 44px;
