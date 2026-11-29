@@ -1,3 +1,4 @@
+import { recents } from '#lib/github/recents.svelte.ts';
 import { clearRepoCache } from '#lib/github/storage.ts';
 
 export interface SessionUser {
@@ -61,6 +62,7 @@ class SessionStore {
 		} finally {
 			this.user = null;
 			clearRepoCache();
+			recents.clear();
 			this.#pending = Promise.resolve({ configured: this.configured, user: null });
 		}
 	}
