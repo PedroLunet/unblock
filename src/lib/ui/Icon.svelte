@@ -16,7 +16,9 @@
 		| 'check'
 		| 'x'
 		| 'settings'
-		| 'alert';
+		| 'alert'
+		| 'info'
+		| 'search';
 
 	interface Props {
 		name: IconName;
@@ -119,6 +121,13 @@
 			<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
 			<path d="M12 9v4" />
 			<path d="M12 17h.01" />
+		{:else if name === 'info'}
+			<circle cx="12" cy="12" r="9" />
+			<path d="M12 11v5" />
+			<path d="M12 8h.01" />
+		{:else if name === 'search'}
+			<circle cx="11" cy="11" r="7" />
+			<path d="m20 20-3.5-3.5" />
 		{/if}
 	</svg>
 {/if}
