@@ -66,6 +66,16 @@ they exist, which drowns out real diagnostics. Also run `bun run gen` after a
 If the three variables are absent, the app still runs anonymously and the UI
 reports that sign-in is not configured.
 
+## Recent repositories
+
+The last six repositories that loaded successfully are kept in this browser's
+localStorage and offered in a dropdown as soon as the home page's repository
+field is focused. Typing filters the list on `owner/repo`; each entry remembers
+whether it was last opened with the open or all-issues scope. Arrow keys move
+through the list, Enter opens the active entry (or submits the typed repository
+when none is active), Escape dismisses the panel, and **Clear** empties the
+list. Signing out clears it along with the repository cache.
+
 ## Refreshing data
 
 The board's **Refresh** action always refetches from GitHub — a full refetch is
