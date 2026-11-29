@@ -1,15 +1,7 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-	import {
-		Background,
-		BackgroundVariant,
-		Controls,
-		MiniMap,
-		Panel,
-		SvelteFlow,
-		useSvelteFlow
-	} from '@xyflow/svelte';
-	import type { Edge } from '@xyflow/svelte';
+	import { onDestroy, onMount } from 'svelte';
+	import { Controls, Panel, SvelteFlow, getNodesBounds, useSvelteFlow } from '@xyflow/svelte';
+	import type { Edge, Node } from '@xyflow/svelte';
 	import ChainFrame from './ChainFrame.svelte';
 	import IssueNode from './IssueNode.svelte';
 	import RoundedEdge from './RoundedEdge.svelte';
@@ -37,16 +29,32 @@
 		onpaneclick
 	}: Props = $props();
 
+	let hasEdges = $derived(edges.length > 0);
+
 	const nodeTypes = { issue: IssueNode, frame: ChainFrame };
 	const edgeTypes = { rounded: RoundedEdge };
 
 	const flow = useSvelteFlow();
 	/** Issue cards read comfortably near 90% of their laid-out size. */
 	const FOCUS_ZOOM = 0.9;
+	/**
+	 * Do not open a large board zoomed out into a texture. Below this scale the
+	 * first view stays readable and is anchored to the top of the board; the
+	 * fit control still gives the full overview. A graph whose whole shape is
+	 * legible at OVERVIEW_MIN_ZOOM opens fitted, because topology is the point.
+	 */
+	const MIN_READ_ZOOM = 0.8;
+	const OVERVIEW_MIN_ZOOM = 0.62;
+	const COMPACT_ZOOM = 0.95;
+	const COMPACT_QUERY = '(max-width: 767px), (max-height: 540px)';
+	const FIT_PAD = 24;
 	const FOCUS_DURATION = 300;
 
+	let surface = $state<HTMLElement | null>(null);
 	let fitFrame: number | null = null;
 	let fitTimeout: ReturnType<typeof setTimeout> | null = null;
+	let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+	let lastWidth = 0;
 
 	let displayEdges = $derived.by(() => {
 		const highlighted = highlightNodeId;
@@ -79,28 +87,143 @@
 		}
 	}
 
-	onDestroy(cancelFit);
+	onDestroy(() => {
+		cancelFit();
+		if (resizeTimer !== null) clearTimeout(resizeTimer);
+	});
+
+	onMount(() => {
+		lastWidth = window.innerWidth;
+		window.addEventListener('resize', handleResize);
+		return () => window.removeEventListener('resize', handleResize);
+	});
+
+	/** Keep the board readable when the window rotates or the rail resizes. */
+	function handleResize(): void {
+		if (Math.abs(window.innerWidth - lastWidth) < 48) return;
+		lastWidth = window.innerWidth;
+		if (resizeTimer !== null) clearTimeout(resizeTimer);
+		resizeTimer = setTimeout(() => {
+			resizeTimer = null;
+			fitView();
+		}, 240);
+	}
 
 	export function fitView(): void {
 		cancelFit();
+		const fit = () => {
+			fitFrame = null;
+			const nodes = flow.getNodes();
+			const width = surface?.clientWidth ?? 0;
+			const height = surface?.clientHeight ?? 0;
+			if (nodes.length === 0 || !width || !height) return;
+
+			const bounds = getNodesBounds(nodes);
+			const insets = boardInsets();
+			const minRead = minReadZoom();
+			const availableWidth = Math.max(120, width - insets.left - FIT_PAD);
+			const availableHeight = Math.max(120, height - insets.top - FIT_PAD);
+			const natural = Math.min(
+				availableWidth / Math.max(1, bounds.width),
+				availableHeight / Math.max(1, bounds.height)
+			);
+			const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220;
+			const floor = edges.length > 0 ? Math.min(OVERVIEW_MIN_ZOOM, minRead) : minRead;
+			const centered = natural >= floor;
+			const zoom = centered ? Math.min(natural, 1) : minRead;
+
+			if (centered) {
+				void flow.setViewport(
+					{
+						x: insets.left + (availableWidth - bounds.width * zoom) / 2 - bounds.x * zoom,
+						y: insets.top + (availableHeight - bounds.height * zoom) / 2 - bounds.y * zoom,
+						zoom
+					},
+					{ duration }
+				);
+				return;
+			}
+
+			// Too much independent board to fit legibly: show the top-left at
+			// reading scale; the fit control still offers the whole overview.
+			const anchor = topFrameBounds(nodes);
+			void flow.setViewport(
+				{
+					x: insets.left - anchor.x * zoom,
+					y: insets.top - anchor.y * zoom,
+					zoom
+				},
+				{ duration }
+			);
+		};
 		fitFrame = requestAnimationFrame(() => {
-			fitFrame = requestAnimationFrame(() => {
-				fitFrame = null;
-				void flow.fitView({ padding: 0.18, duration: 200 });
-			});
+			fitFrame = requestAnimationFrame(fit);
 		});
 		// A second, instant fit once Svelte Flow has measured the rebuilt nodes.
 		fitTimeout = setTimeout(() => {
 			fitTimeout = null;
-			void flow.fitView({ padding: 0.18, duration: 0 });
-		}, 180);
+			const nodes = flow.getNodes();
+			if (nodes.length === 0) return;
+			const width = surface?.clientWidth ?? 0;
+			const height = surface?.clientHeight ?? 0;
+			if (!width || !height) return;
+			const bounds = getNodesBounds(nodes);
+			const insets = boardInsets();
+			const minRead = minReadZoom();
+			const availableWidth = Math.max(120, width - insets.left - FIT_PAD);
+			const availableHeight = Math.max(120, height - insets.top - FIT_PAD);
+			const natural = Math.min(
+				availableWidth / Math.max(1, bounds.width),
+				availableHeight / Math.max(1, bounds.height)
+			);
+			const zoom = natural >= minRead ? Math.min(natural, 1) : minRead;
+			const floor = edges.length > 0 ? Math.min(OVERVIEW_MIN_ZOOM, minRead) : minRead;
+			const centered = natural >= floor;
+			const zoomFinal = centered ? Math.min(natural, 1) : zoom;
+			const anchor = topFrameBounds(nodes);
+			const origin = centered ? bounds : anchor;
+			const x = centered
+				? insets.left + (availableWidth - bounds.width * zoomFinal) / 2 - origin.x * zoomFinal
+				: insets.left - origin.x * zoomFinal;
+			const y = centered
+				? insets.top + (availableHeight - bounds.height * zoomFinal) / 2 - origin.y * zoomFinal
+				: insets.top - origin.y * zoomFinal;
+			void flow.setViewport({ x, y, zoom: zoomFinal }, { duration: 0 });
+		}, 200);
+	}
+
+	function boardInsets(): { left: number; top: number } {
+		const compact = window.matchMedia(COMPACT_QUERY).matches;
+		// Reserve the top band for the legend and the status pill; the board
+		// starts underneath its own chrome instead of colliding with it.
+		if (compact) return { left: 16, top: 84 };
+		const rail = document.querySelector<HTMLElement>('.rail');
+		const railRight = rail ? rail.getBoundingClientRect().right : 72;
+		return { left: Math.max(16, railRight + 20), top: 56 };
+	}
+
+	function minReadZoom(): number {
+		return window.matchMedia(COMPACT_QUERY).matches ? COMPACT_ZOOM : MIN_READ_ZOOM;
+	}
+
+	/** The topmost frame (the chains, when present) anchors the readable view. */
+	function topFrameBounds(nodes: Node[]): { x: number; y: number } {
+		const frames = nodes.filter((node) => node.type === 'frame');
+		const pool = frames.length > 0 ? frames : nodes;
+		const top = pool.reduce((best, node) => {
+			if (node.position.y < best.position.y) return node;
+			if (node.position.y === best.position.y && node.position.x < best.position.x) return node;
+			return best;
+		});
+		const rect = getNodesBounds([top]);
+		return { x: rect.x, y: rect.y };
 	}
 
 	function focusEase(t: number): number {
 		return 1 - (1 - t) ** 3;
 	}
 
-	function focusIssue(issueNumber: number): void {
+	export function focusIssue(issueNumber: number): void {
 		const node = flow.getInternalNode(`issue-${issueNumber}`);
 		if (!node) return;
 
@@ -112,7 +235,14 @@
 		const x = node.internals.positionAbsolute.x + width / 2;
 		const y = node.internals.positionAbsolute.y + height / 2;
 		const zoom = Math.max(flow.getZoom(), FOCUS_ZOOM);
-		void flow.setCenter(x, y, { zoom, duration: FOCUS_DURATION, ease: focusEase });
+		// The desktop drawer covers the right 460px; keep the focused card clear
+		// of it instead of centering it under the panel.
+		const drawerShift = window.innerWidth >= 1024 ? 220 : 0;
+		void flow.setCenter(x + drawerShift, y, {
+			zoom,
+			duration: FOCUS_DURATION,
+			ease: focusEase
+		});
 	}
 
 	function handleNodeClick(event: { node: BoardNode }): void {
@@ -126,7 +256,12 @@
 	}
 </script>
 
-<div class="board-surface h-full w-full">
+<div
+	bind:this={surface}
+	class="board-surface h-full w-full"
+	role="region"
+	aria-label="Issue dependency canvas"
+>
 	<SvelteFlow
 		bind:nodes
 		edges={displayEdges}
@@ -141,21 +276,61 @@
 		zoomOnPinch={true}
 		zoomOnDoubleClick={false}
 		onlyRenderVisibleElements
-		fitView
-		fitViewOptions={{ padding: 0.18 }}
 		forceColorMode="light"
 		onnodeclick={handleNodeClick}
 		{onpaneclick}
 	>
-		<Panel position="top-left">
-			<div
-				class="flex items-center gap-2 rounded-full border border-warm bg-paper/90 px-3 py-1.5 font-mono text-[9px] font-medium tracking-[0.1em] text-muted uppercase shadow-sm backdrop-blur"
-			>
-				<span class="h-[2px] w-5 rounded-full bg-[#b7aea4]"></span> blocks
-			</div>
-		</Panel>
+		{#if hasEdges}
+			<Panel position="top-left">
+				<div class="board-legend">
+					<span class="legend-line" aria-hidden="true"></span>
+					blocks
+				</div>
+			</Panel>
+		{/if}
 		<Controls position="bottom-left" showZoom showFitView showLock={false} />
-		<MiniMap position="bottom-right" pannable zoomable nodeStrokeWidth={0} />
-		<Background variant={BackgroundVariant.Dots} gap={20} size={1} patternColor="#ddd4c9" />
 	</SvelteFlow>
 </div>
+
+<style>
+	.board-legend {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 6px 11px;
+		border: 1px solid color-mix(in oklab, var(--color-warm) 86%, white);
+		border-radius: 999px;
+		background: color-mix(in oklab, var(--color-paper) 92%, transparent);
+		box-shadow: 0 1px 2px rgb(16 16 16 / 0.04);
+		color: var(--color-muted);
+		font-family: var(--font-sans);
+		font-size: 10px;
+		font-weight: 600;
+		letter-spacing: 0.07em;
+		line-height: 1;
+		text-transform: uppercase;
+		-webkit-backdrop-filter: blur(8px);
+		backdrop-filter: blur(8px);
+	}
+
+	.legend-line {
+		width: 20px;
+		height: 2px;
+		border-radius: 999px;
+		background: #b7aea4;
+	}
+
+	/* The top band belongs to the status pill on a phone; the legend would be
+	   a second piece of chrome saying the same thing. */
+	@media (max-width: 767px), (max-height: 540px) {
+		.board-surface :global(.svelte-flow__panel.top.left) {
+			display: none;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.board-legend {
+			transition: none;
+		}
+	}
+</style>
