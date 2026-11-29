@@ -154,7 +154,7 @@
 </svelte:head>
 
 <main class="page-safe-x mx-auto max-w-5xl py-8">
-	<header class="mb-8 flex flex-wrap items-start justify-between gap-4 border-b border-line pb-6">
+	<header class="mb-8 flex flex-wrap items-start gap-4 border-b border-line pb-6">
 		<div>
 			<a
 				class="inline-flex items-center gap-2.5 rounded-lg text-[15px] font-semibold tracking-[-0.015em] text-ink no-underline"
@@ -169,9 +169,6 @@
 				relationships, linked pull requests and the API budget used.
 			</p>
 		</div>
-		<a class="text-xs font-medium text-brand-deep hover:underline" href={resolve('/')}>
-			Back to unblock
-		</a>
 	</header>
 
 	<section class="flex flex-col gap-4 rounded-2xl border border-warm bg-paper p-4">
@@ -219,7 +216,7 @@
 						: 'text-muted hover:text-ink'}"
 					onclick={() => setScope('open')}
 				>
-					Open only
+					Open issues
 				</button>
 				<button
 					type="button"
