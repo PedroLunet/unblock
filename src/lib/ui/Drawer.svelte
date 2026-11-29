@@ -16,9 +16,20 @@
 		children: Snippet;
 		/** Bottom action row. Omit to render no footer. */
 		actions?: Snippet;
+		/** Force the bottom-sheet modality, even in a wide, short window. */
+		sheet?: boolean;
 	}
 
-	let { open, onclose, label, width = 400, header, children, actions }: Props = $props();
+	let {
+		open,
+		onclose,
+		label,
+		width = 400,
+		header,
+		children,
+		actions,
+		sheet = false
+	}: Props = $props();
 
 	// Keep both queries in sync with the media queries in the style block below.
 	const DESKTOP_QUERY = '(min-width: 1024px)';
@@ -30,7 +41,7 @@
 	const desktop = new MediaQuery(DESKTOP_QUERY, false);
 	const motion = new MediaQuery(REDUCED_MOTION_QUERY, false);
 
-	let isDesktop = $derived(desktop.current);
+	let isDesktop = $derived(!sheet && desktop.current);
 	let reducedMotion = $derived(motion.current);
 
 	let panel = $state<HTMLElement | null>(null);
@@ -345,7 +356,7 @@
 	}
 </script>
 
-<div class="drawer-root">
+<div class="drawer-root" class:is-sheet={sheet}>
 	<button
 		bind:this={scrim}
 		type="button"
@@ -623,6 +634,40 @@
 		}
 	}
 
+	/* A compact window on a wide screen can ask for the sheet modality; the
+	   wide-screen rules above are then overridden back to the phone layout. */
+	.drawer-root.is-sheet .drawer-scrim {
+		display: block;
+	}
+
+	.drawer-root.is-sheet .drawer-handle {
+		display: flex;
+	}
+
+	.drawer-root.is-sheet .drawer-panel {
+		top: auto;
+		right: max(10px, env(safe-area-inset-right, 0px));
+		bottom: 10px;
+		left: max(10px, env(safe-area-inset-left, 0px));
+		width: auto;
+		max-width: 560px;
+		margin-inline: auto;
+		max-height: min(85dvh, 760px);
+		transform: translateY(calc(100% + 10px));
+	}
+
+	.drawer-root.is-sheet .drawer-panel.is-open {
+		transform: translateY(0);
+	}
+
+	.drawer-root.is-sheet .drawer-close {
+		position: absolute;
+		top: 12px;
+		right: 12px;
+		width: 32px;
+		height: 32px;
+	}
+
 	@media (pointer: coarse) {
 		.drawer-close {
 			width: 44px;
@@ -632,6 +677,13 @@
 		}
 
 		.drawer-close:focus-visible {
+			width: 44px;
+			height: 44px;
+		}
+
+		.drawer-root.is-sheet .drawer-close {
+			top: 8px;
+			right: 8px;
 			width: 44px;
 			height: 44px;
 		}
