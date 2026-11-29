@@ -7,7 +7,6 @@
 		updateIssue,
 		type AssignableUser,
 		type EditOptions,
-		type IssueChanges,
 		type IssueUpdate
 	} from '#lib/github';
 	import type { IssueRecord, LabelInfo, MilestoneInfo } from '#lib/github';
@@ -36,8 +35,25 @@
 	});
 
 	let active = $state<Field | null>(null);
-	let saving = $state<Field | null>(null);
+	let savingAssignees = $state(false);
+	let savingLabels = $state(false);
+	let savingMilestone = $state(false);
 	let fieldError = $state<string | null>(null);
+
+	// Checkbox state flips immediately; the network writes are serialised per
+	// field and always send the latest complete selection.
+	let assigneeDraft = $state<string[] | null>(null);
+	let labelDraft = $state<string[] | null>(null);
+	/** `undefined` follows the server; a value shows the pending choice. */
+	let milestoneDraft = $state<string | null | undefined>(undefined);
+	let assigneeTarget: string[] | null = null;
+	let labelTarget: string[] | null = null;
+
+	let savingActive = $derived(
+		(active === 'assignees' && savingAssignees) ||
+			(active === 'labels' && savingLabels) ||
+			(active === 'milestone' && savingMilestone)
+	);
 
 	let options = $state<EditOptions | null>(null);
 	let loadingOptions = $state(false);
@@ -85,6 +101,30 @@
 	$effect(() => {
 		if (open) return;
 		untrack(() => closePicker());
+	});
+
+	// Selecting another card while the drawer is open swaps the issue in place.
+	// A draft or a queued write for the previous issue must not leak into the new
+	// one; in-flight saves check this epoch before continuing.
+	let watchedIssueNumber: number | null = null;
+	let issueEpoch = 0;
+	$effect(() => {
+		const number = issue.number;
+		if (watchedIssueNumber === null) {
+			watchedIssueNumber = number;
+			return;
+		}
+		if (number === watchedIssueNumber) return;
+		watchedIssueNumber = number;
+		issueEpoch += 1;
+		untrack(() => {
+			assigneeDraft = null;
+			labelDraft = null;
+			milestoneDraft = undefined;
+			assigneeTarget = null;
+			labelTarget = null;
+			closePicker();
+		});
 	});
 
 	// Assignees, labels and milestones are repository-level, not issue-level.
@@ -189,7 +229,7 @@
 		const finePointer = window.matchMedia('(pointer: fine)').matches;
 		const target =
 			el.querySelector<HTMLElement>('input[type="search"]') ??
-			el.querySelector<HTMLElement>('.picker-option') ??
+			el.querySelector<HTMLElement>('.picker-check:not(:disabled)') ??
 			el.querySelector<HTMLElement>('.picker-close');
 		if (finePointer && target) target.focus({ preventScroll: true });
 		else el.focus({ preventScroll: true });
@@ -212,7 +252,7 @@
 	}
 
 	function toggle(field: Field, trigger: HTMLElement): void {
-		if (!canEdit || saving !== null) return;
+		if (!canEdit) return;
 		if (active === field) {
 			closePicker(true);
 			return;
@@ -273,25 +313,71 @@
 		return err instanceof GithubError ? err.message : fallback;
 	}
 
-	async function save(field: Field, changes: IssueChanges): Promise<boolean> {
-		if (saving !== null || !canEdit) return false;
-		saving = field;
-		fieldError = null;
+	async function flushAssignees(): Promise<void> {
+		if (savingAssignees || !canEdit) return;
+		const issueId = issue.id;
+		const epoch = issueEpoch;
+		savingAssignees = true;
 		try {
-			const update = await updateIssue(issue.id, changes);
-			onupdated(update);
-			return true;
+			while (assigneeTarget !== null && epoch === issueEpoch) {
+				const target = assigneeTarget;
+				assigneeTarget = null;
+				const update = await updateIssue(issueId, { assigneeIds: target });
+				onupdated(update);
+				await tick();
+				if (epoch === issueEpoch && assigneeTarget === null) assigneeDraft = null;
+			}
 		} catch (err) {
-			fieldError = messageFor(err, 'Could not update the issue on GitHub.');
+			if (epoch === issueEpoch) {
+				assigneeTarget = null;
+				assigneeDraft = null;
+				fieldError = messageFor(err, 'Could not update assignees on GitHub.');
+			}
 			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
-			return false;
 		} finally {
-			saving = null;
+			savingAssignees = false;
+			// A selection made on the next issue while this save was in flight
+			// still needs a writer of its own.
+			if (epoch !== issueEpoch && assigneeTarget !== null) void flushAssignees();
 		}
 	}
 
-	let selectedAssigneeIds = $derived(issue.assignees.map((user) => user.id).filter(Boolean));
-	let selectedLabelIds = $derived(issue.labels.map((label) => label.id).filter(Boolean));
+	async function flushLabels(): Promise<void> {
+		if (savingLabels || !canEdit) return;
+		const issueId = issue.id;
+		const epoch = issueEpoch;
+		savingLabels = true;
+		try {
+			while (labelTarget !== null && epoch === issueEpoch) {
+				const target = labelTarget;
+				labelTarget = null;
+				const update = await updateIssue(issueId, { labelIds: target });
+				onupdated(update);
+				await tick();
+				if (epoch === issueEpoch && labelTarget === null) labelDraft = null;
+			}
+		} catch (err) {
+			if (epoch === issueEpoch) {
+				labelTarget = null;
+				labelDraft = null;
+				fieldError = messageFor(err, 'Could not update labels on GitHub.');
+			}
+			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+		} finally {
+			savingLabels = false;
+			if (epoch !== issueEpoch && labelTarget !== null) void flushLabels();
+		}
+	}
+
+	let selectedAssigneeIds = $derived(
+		assigneeDraft ?? issue.assignees.map((user) => user.id).filter(Boolean)
+	);
+	let selectedLabelIds = $derived(
+		labelDraft ?? issue.labels.map((label) => label.id).filter(Boolean)
+	);
+	let selectedMilestoneId = $derived(
+		milestoneDraft !== undefined ? milestoneDraft : (issue.milestone?.id ?? null)
+	);
 
 	let assigneeChoices = $derived.by(() => {
 		const byId: Record<string, AssignableUser> = {};
@@ -345,31 +431,48 @@
 	});
 
 	function toggleAssignee(user: AssignableUser): void {
-		if (saving !== null) return;
-		const ids = issue.assignees.map((assignee) => assignee.id).filter(Boolean);
-		if (ids.includes(user.id)) {
-			void save('assignees', { assigneeIds: ids.filter((id) => id !== user.id) });
-			return;
-		}
-		if (ids.length >= MAX_ASSIGNEES) return;
-		void save('assignees', { assigneeIds: [...ids, user.id] });
+		if (!canEdit) return;
+		const ids = selectedAssigneeIds;
+		const next = ids.includes(user.id) ? ids.filter((id) => id !== user.id) : [...ids, user.id];
+		if (next.length > MAX_ASSIGNEES) return;
+		assigneeDraft = next;
+		assigneeTarget = next;
+		fieldError = null;
+		if (!savingAssignees) void flushAssignees();
 	}
 
 	function toggleLabel(label: LabelInfo): void {
-		if (saving !== null) return;
-		const ids = issue.labels.map((value) => value.id).filter(Boolean);
+		if (!canEdit) return;
+		const ids = selectedLabelIds;
 		const next = ids.includes(label.id) ? ids.filter((id) => id !== label.id) : [...ids, label.id];
-		void save('labels', { labelIds: next });
+		labelDraft = next;
+		labelTarget = next;
+		fieldError = null;
+		if (!savingLabels) void flushLabels();
 	}
 
 	async function chooseMilestone(milestoneId: string | null): Promise<void> {
-		if (saving !== null) return;
-		if ((issue.milestone?.id ?? null) === milestoneId) {
-			closePicker(true);
-			return;
+		if (savingMilestone || !canEdit) return;
+		if (selectedMilestoneId === milestoneId) return;
+		milestoneDraft = milestoneId;
+		savingMilestone = true;
+		fieldError = null;
+		const issueId = issue.id;
+		const epoch = issueEpoch;
+		try {
+			const update = await updateIssue(issueId, { milestoneId });
+			onupdated(update);
+			await tick();
+			if (epoch === issueEpoch && milestoneDraft === milestoneId) milestoneDraft = undefined;
+		} catch (err) {
+			if (epoch === issueEpoch) {
+				milestoneDraft = undefined;
+				fieldError = messageFor(err, 'Could not update the milestone on GitHub.');
+			}
+			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+		} finally {
+			savingMilestone = false;
 		}
-		const applied = await save('milestone', { milestoneId });
-		if (applied) closePicker(true);
 	}
 
 	function labelStyle(color: string): string {
@@ -401,9 +504,11 @@
 	}
 </script>
 
-<dl class="flex flex-col gap-2 text-[11.5px]">
+<dl class="flex flex-col gap-3 text-[13px]">
 	<div class="flex items-start gap-2">
-		<dt class="w-20 shrink-0 font-mono text-[9px] leading-4 tracking-[0.08em] text-quiet uppercase">
+		<dt
+			class="w-[72px] shrink-0 font-sans text-[10px] leading-5 font-semibold tracking-[0.06em] text-quiet uppercase"
+		>
 			assignees
 		</dt>
 		<dd class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-muted">
@@ -413,7 +518,7 @@
 				{#each issue.assignees as assignee (assignee.login)}
 					<span class="flex items-center gap-1.5">
 						<span
-							class="relative h-[18px] w-[18px] shrink-0 overflow-hidden rounded-full bg-warm ring-2 ring-paper"
+							class="relative h-5 w-5 shrink-0 overflow-hidden rounded-full bg-warm ring-2 ring-paper"
 						>
 							<span
 								class="absolute inset-0 flex items-center justify-center font-mono text-[8px] font-medium text-muted"
@@ -451,7 +556,9 @@
 	</div>
 
 	<div class="flex items-start gap-2">
-		<dt class="w-20 shrink-0 font-mono text-[9px] leading-4 tracking-[0.08em] text-quiet uppercase">
+		<dt
+			class="w-[72px] shrink-0 font-sans text-[10px] leading-5 font-semibold tracking-[0.06em] text-quiet uppercase"
+		>
 			labels
 		</dt>
 		<dd class="flex min-w-0 flex-1 flex-wrap gap-1">
@@ -460,11 +567,11 @@
 			{:else}
 				{#each issue.labels as label (label.name)}
 					<span
-						class="inline-flex h-[19px] items-center gap-1 rounded-[5px] border border-chip-line bg-chip px-1.5 text-[10.5px] leading-none font-medium text-muted"
+						class="inline-flex h-[22px] items-center gap-1.5 rounded-[6px] border border-chip-line bg-chip px-2 text-[11.5px] leading-none font-medium text-muted"
 						style={labelStyle(label.color)}
 						title={label.name}
 					>
-						<span class="label-dot h-[5px] w-[5px] shrink-0 rounded-full" aria-hidden="true"></span>
+						<span class="label-dot h-[6px] w-[6px] shrink-0 rounded-full" aria-hidden="true"></span>
 						{label.name}
 					</span>
 				{/each}
@@ -487,7 +594,9 @@
 	</div>
 
 	<div class="flex items-start gap-2">
-		<dt class="w-20 shrink-0 font-mono text-[9px] leading-4 tracking-[0.08em] text-quiet uppercase">
+		<dt
+			class="w-[72px] shrink-0 font-sans text-[10px] leading-5 font-semibold tracking-[0.06em] text-quiet uppercase"
+		>
 			milestone
 		</dt>
 		<dd class="min-w-0 flex-1 text-muted">
@@ -497,7 +606,7 @@
 						<Icon name="flag" size={11} class="shrink-0 text-brand" />
 						{issue.milestone.title}
 					</span>
-					<span class="font-mono text-[9px] leading-4 text-quiet">
+					<span class="font-mono text-[10.5px] leading-4 text-quiet">
 						{dueLabel(issue.milestone)}
 					</span>
 				</span>
@@ -522,10 +631,12 @@
 	</div>
 
 	<div class="flex gap-2">
-		<dt class="w-20 shrink-0 font-mono text-[9px] leading-4 tracking-[0.08em] text-quiet uppercase">
+		<dt
+			class="w-[72px] shrink-0 font-sans text-[10px] leading-5 font-semibold tracking-[0.06em] text-quiet uppercase"
+		>
 			activity
 		</dt>
-		<dd class="min-w-0 font-mono text-[10px] leading-4 text-quiet">
+		<dd class="min-w-0 font-mono text-[11px] leading-5 text-quiet">
 			reactions <span class="text-muted">{issue.reactions ? issue.reactions.total : '?'}</span>
 			· comments <span class="text-muted">{issue.comments}</span>
 		</dd>
@@ -540,7 +651,7 @@
 		popover="manual"
 		role="dialog"
 		aria-label={pickerTitle}
-		aria-busy={saving === active || loadingOptions || searching}
+		aria-busy={savingActive || loadingOptions || searching}
 		tabindex="-1"
 		style={pickerStyle}
 	>
@@ -549,9 +660,9 @@
 			{#if active === 'assignees'}
 				<span class="picker-count">{selectedAssigneeIds.length}/{MAX_ASSIGNEES}</span>
 			{:else if active === 'labels'}
-				<span class="picker-count">{selectedLabelIds.length}</span>
+				<span class="picker-count">{selectedLabelIds.length} selected</span>
 			{/if}
-			{#if saving === active}
+			{#if savingActive}
 				<span class="picker-saving"><Issue size={10} /> Saving…</span>
 			{/if}
 			<button
@@ -612,13 +723,14 @@
 					{@const selected = selectedAssigneeIds.includes(user.id)}
 					{@const full = !selected && selectedAssigneeIds.length >= MAX_ASSIGNEES}
 					<li>
-						<button
-							type="button"
-							class="picker-option"
-							aria-pressed={selected}
-							disabled={saving !== null || full}
-							onclick={() => toggleAssignee(user)}
-						>
+						<label class={['picker-option', { 'is-selected': selected, 'is-disabled': full }]}>
+							<input
+								type="checkbox"
+								class="picker-check"
+								checked={selected}
+								disabled={full}
+								onchange={() => toggleAssignee(user)}
+							/>
 							<span
 								class="relative grid h-5 w-5 shrink-0 place-items-center overflow-hidden rounded-full bg-warm font-mono text-[8px] font-medium text-muted"
 								aria-hidden="true"
@@ -638,10 +750,7 @@
 								<span class="truncate font-medium">{user.name ?? user.login}</span>
 								<span class="truncate font-mono text-[9.5px] text-quiet">@{user.login}</span>
 							</span>
-							{#if selected}
-								<Icon name="check" size={13} class="shrink-0 text-brand-strong" />
-							{/if}
-						</button>
+						</label>
 					</li>
 				{:else}
 					<li class="picker-empty">
@@ -671,21 +780,20 @@
 				{#each labelChoices as label (label.id)}
 					{@const selected = selectedLabelIds.includes(label.id)}
 					<li>
-						<button
-							type="button"
-							class="picker-option"
-							aria-pressed={selected}
-							disabled={saving !== null}
+						<label
+							class={['picker-option', { 'is-selected': selected }]}
 							style={labelStyle(label.color)}
-							onclick={() => toggleLabel(label)}
 						>
+							<input
+								type="checkbox"
+								class="picker-check"
+								checked={selected}
+								onchange={() => toggleLabel(label)}
+							/>
 							<span class="label-dot h-[6px] w-[6px] shrink-0 rounded-full" aria-hidden="true"
 							></span>
 							<span class="min-w-0 flex-1 truncate">{label.name}</span>
-							{#if selected}
-								<Icon name="check" size={13} class="shrink-0 text-brand-strong" />
-							{/if}
-						</button>
+						</label>
 					</li>
 				{:else}
 					<li class="picker-empty">
@@ -698,31 +806,32 @@
 				{/each}
 			</ul>
 		{:else}
-			<ul class="picker-list">
+			<ul class="picker-list" role="radiogroup" aria-label="Milestone">
 				<li>
-					<button
-						type="button"
-						class="picker-option"
-						aria-pressed={!issue.milestone}
-						disabled={saving !== null}
-						onclick={() => void chooseMilestone(null)}
-					>
+					<label class={['picker-option', { 'is-selected': selectedMilestoneId === null }]}>
+						<input
+							type="radio"
+							class="picker-check picker-check-radio"
+							name="issue-milestone"
+							checked={selectedMilestoneId === null}
+							disabled={savingMilestone}
+							onchange={() => void chooseMilestone(null)}
+						/>
 						<span class="min-w-0 flex-1">No milestone</span>
-						{#if !issue.milestone}
-							<Icon name="check" size={13} class="shrink-0 text-brand-strong" />
-						{/if}
-					</button>
+					</label>
 				</li>
 				{#each milestoneChoices as milestone (milestone.id)}
-					{@const selected = issue.milestone?.id === milestone.id}
+					{@const selected = selectedMilestoneId === milestone.id}
 					<li>
-						<button
-							type="button"
-							class="picker-option"
-							aria-pressed={selected}
-							disabled={saving !== null}
-							onclick={() => void chooseMilestone(milestone.id)}
-						>
+						<label class={['picker-option', { 'is-selected': selected }]}>
+							<input
+								type="radio"
+								class="picker-check picker-check-radio"
+								name="issue-milestone"
+								checked={selected}
+								disabled={savingMilestone}
+								onchange={() => void chooseMilestone(milestone.id)}
+							/>
 							<span class="flex min-w-0 flex-1 flex-col">
 								<span class="flex items-center gap-1.5">
 									<Icon
@@ -739,10 +848,7 @@
 									{dueLabel(milestone)}
 								</span>
 							</span>
-							{#if selected}
-								<Icon name="check" size={13} class="shrink-0 text-brand-strong" />
-							{/if}
-						</button>
+						</label>
 					</li>
 				{:else}
 					<li class="picker-empty">This repository has no open milestones.</li>
@@ -758,12 +864,12 @@
 		display: grid;
 		flex: none;
 		place-items: center;
-		width: 24px;
-		height: 24px;
-		margin: -3px -4px 0 0;
+		width: 30px;
+		height: 30px;
+		margin: -4px -4px 0 0;
 		padding: 0;
 		border: 0;
-		border-radius: 6px;
+		border-radius: 7px;
 		background: transparent;
 		color: var(--color-quiet);
 		cursor: pointer;
@@ -834,9 +940,9 @@
 
 	.picker-title {
 		color: var(--color-quiet);
-		font-family: var(--font-mono);
-		font-size: 9px;
-		font-weight: 500;
+		font-family: var(--font-sans);
+		font-size: 10px;
+		font-weight: 600;
 		line-height: 1;
 		letter-spacing: 0.08em;
 		text-transform: uppercase;
@@ -928,13 +1034,13 @@
 		box-sizing: border-box;
 		width: 100%;
 		margin-top: 6px;
-		padding: 5px 8px;
+		padding: 7px 9px;
 		border: 1px solid var(--color-warm);
 		border-radius: 7px;
 		background: var(--color-paper);
 		color: var(--color-ink);
 		font-family: inherit;
-		font-size: 11px;
+		font-size: 12px;
 		box-shadow: 0 1px 2px rgb(16 16 16 / 0.04);
 	}
 
@@ -943,11 +1049,16 @@
 		outline-offset: 0;
 	}
 
+	.picker-search::placeholder {
+		color: var(--color-quiet);
+		opacity: 0.85;
+	}
+
 	.picker-list {
 		display: flex;
 		flex-direction: column;
 		gap: 1px;
-		max-height: 210px;
+		max-height: min(260px, 42dvh);
 		margin: 5px 0 0;
 		padding: 0;
 		overflow-y: auto;
@@ -963,37 +1074,110 @@
 		gap: 8px;
 		box-sizing: border-box;
 		width: 100%;
-		min-height: 32px;
-		padding: 4px 6px;
+		min-height: 36px;
+		padding: 5px 7px;
 		border: 0;
 		border-radius: 7px;
 		background: transparent;
 		color: var(--color-ink);
 		font-family: inherit;
-		font-size: 11.5px;
+		font-size: 12.5px;
 		text-align: left;
 		cursor: pointer;
 		touch-action: manipulation;
-		transition: background-color 120ms ease;
+		user-select: none;
+		transition:
+			background-color 120ms ease,
+			color 120ms ease;
 	}
 
-	.picker-option:disabled {
+	.picker-option.is-disabled {
 		cursor: default;
 		opacity: 0.45;
 	}
 
-	.picker-option[aria-pressed='true'] {
+	.picker-option.is-selected {
 		background: color-mix(in oklab, var(--color-brand) 9%, transparent);
 		color: var(--color-brand-deep);
 	}
 
-	.picker-option:active:not(:disabled) {
+	.picker-option:active:not(.is-disabled) {
 		background: color-mix(in oklab, var(--color-brand) 16%, transparent);
 	}
 
-	.picker-option:focus-visible {
+	.picker-option:has(.picker-check:focus-visible) {
 		outline: 2px solid var(--color-brand-strong);
 		outline-offset: -2px;
+	}
+
+	.picker-check {
+		display: grid;
+		flex: none;
+		place-content: center;
+		box-sizing: border-box;
+		width: 16px;
+		height: 16px;
+		margin: 0;
+		padding: 0;
+		appearance: none;
+		border: 1px solid color-mix(in oklab, var(--color-warm) 58%, var(--color-muted));
+		border-radius: 4.5px;
+		background: var(--color-paper);
+		box-shadow: inset 0 1px 1px rgb(16 16 16 / 0.03);
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			border-color 120ms ease,
+			box-shadow 120ms ease;
+	}
+
+	.picker-check::after {
+		content: '';
+		width: 8px;
+		height: 4px;
+		border-bottom: 1.6px solid var(--color-paper);
+		border-left: 1.6px solid var(--color-paper);
+		opacity: 0;
+		transform: translateY(-1px) rotate(-45deg) scale(0.7);
+		transition:
+			opacity 100ms ease,
+			transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+	}
+
+	.picker-check:checked {
+		border-color: var(--color-brand-strong);
+		background: var(--color-brand-strong);
+		box-shadow: none;
+	}
+
+	.picker-check:checked::after {
+		opacity: 1;
+		transform: translateY(-1px) rotate(-45deg) scale(1);
+	}
+
+	.picker-check:focus-visible {
+		outline: none;
+	}
+
+	.picker-check:disabled {
+		cursor: default;
+	}
+
+	.picker-check-radio {
+		border-radius: 50%;
+	}
+
+	.picker-check-radio::after {
+		width: 7px;
+		height: 7px;
+		border: 0;
+		border-radius: 50%;
+		background: var(--color-paper);
+		transform: scale(0.6);
+	}
+
+	.picker-check-radio:checked::after {
+		transform: scale(1);
 	}
 
 	.picker-empty {
@@ -1046,12 +1230,21 @@
 			color: var(--color-ink);
 		}
 
-		.picker-option:hover:not(:disabled) {
+		.picker-option:hover:not(.is-disabled) {
 			background: color-mix(in oklab, var(--color-chip) 70%, transparent);
 		}
 
-		.picker-option[aria-pressed='true']:hover:not(:disabled) {
+		.picker-option.is-selected:hover:not(.is-disabled) {
 			background: color-mix(in oklab, var(--color-brand) 13%, transparent);
+		}
+
+		.picker-check:hover:not(:disabled) {
+			border-color: color-mix(in oklab, var(--color-brand) 45%, var(--color-warm));
+		}
+
+		.picker-check:checked:hover:not(:disabled) {
+			border-color: var(--color-brand-deep);
+			background: var(--color-brand-deep);
 		}
 	}
 
@@ -1070,6 +1263,11 @@
 
 		.picker-option {
 			min-height: 44px;
+		}
+
+		.picker-check {
+			width: 19px;
+			height: 19px;
 		}
 
 		.picker-close {
@@ -1099,6 +1297,8 @@
 
 		.picker-close,
 		.picker-option,
+		.picker-check,
+		.picker-check::after,
 		.picker-retry {
 			transition: none;
 		}
