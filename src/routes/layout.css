@@ -198,6 +198,13 @@ a,
 	color: var(--color-muted);
 }
 
+@media (pointer: coarse) {
+	.board-surface .svelte-flow__controls-button {
+		width: 44px;
+		height: 44px;
+	}
+}
+
 .svelte-flow__attribution {
 	background: rgb(245 242 238 / 0.8);
 	color: var(--color-quiet);

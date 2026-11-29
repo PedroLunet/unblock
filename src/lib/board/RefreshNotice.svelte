@@ -399,9 +399,9 @@
 
 	@media (pointer: coarse) {
 		.notice-close {
-			width: 34px;
-			height: 34px;
-			margin: -4px -4px 0 0;
+			width: 44px;
+			height: 44px;
+			margin: -8px -8px 0 0;
 		}
 	}
 

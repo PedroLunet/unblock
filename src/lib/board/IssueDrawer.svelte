@@ -461,12 +461,6 @@
 		text-wrap: pretty;
 	}
 
-	.drawer-title:hover {
-		text-decoration: underline;
-		text-decoration-color: var(--color-warm);
-		text-underline-offset: 3px;
-	}
-
 	.drawer-title:focus-visible {
 		border-radius: 4px;
 		outline: 2px solid var(--color-brand-strong);
@@ -486,12 +480,6 @@
 	.drawer-byline-link {
 		color: var(--color-muted);
 		text-decoration: none;
-	}
-
-	.drawer-byline-link:hover {
-		color: var(--color-brand-deep);
-		text-decoration: underline;
-		text-underline-offset: 2px;
 	}
 
 	.byline-dot {
@@ -568,10 +556,6 @@
 		line-height: 1.4;
 		text-decoration: none;
 		transition: background-color 120ms ease;
-	}
-
-	.ref-row:hover {
-		background: var(--color-chip);
 	}
 
 	.ref-row:focus-visible {
@@ -750,6 +734,13 @@
 		opacity: 0.5;
 	}
 
+	@media (pointer: coarse) {
+		.ref-row {
+			min-height: 44px;
+			padding-block: 10px;
+		}
+	}
+
 	@media (min-width: 1024px) {
 		.primary-action {
 			height: 32px;
@@ -761,6 +752,22 @@
 	}
 
 	@media (hover: hover) and (pointer: fine) {
+		.drawer-title:hover {
+			text-decoration: underline;
+			text-decoration-color: var(--color-warm);
+			text-underline-offset: 3px;
+		}
+
+		.drawer-byline-link:hover {
+			color: var(--color-brand-deep);
+			text-decoration: underline;
+			text-underline-offset: 2px;
+		}
+
+		.ref-row:hover {
+			background: var(--color-chip);
+		}
+
 		.primary-action:hover:not(:disabled) {
 			background: var(--color-brand-deep);
 		}
