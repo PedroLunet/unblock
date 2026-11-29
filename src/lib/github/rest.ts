@@ -10,6 +10,16 @@ import type {
 } from './types';
 
 const API = 'https://api.github.com';
+const resetTimeFormatter = new Intl.DateTimeFormat(undefined, {
+	hour: 'numeric',
+	minute: '2-digit'
+});
+
+function resetLabel(iso: string | null): string {
+	if (!iso) return 'within the hour';
+	const date = new Date(iso);
+	return Number.isNaN(date.getTime()) ? 'within the hour' : resetTimeFormatter.format(date);
+}
 
 /**
  * Anonymous budget is 60 req/hr, so every phase here is capped.
@@ -75,15 +85,15 @@ async function gh<T>(ctx: RestCtx, path: string, opts: GhOptions = {}): Promise<
 		if (ctx.rate && ctx.rate.remaining === 0) {
 			throw new GithubError(
 				'rate-limit',
-				`GitHub rate limit exhausted (60 req/hr anonymous). Resets ${
-					ctx.rate.resetAt ? new Date(ctx.rate.resetAt).toLocaleTimeString() : 'within the hour'
-				}. Sign in with GitHub for 5,000 req/hr.`,
+				`Anonymous requests are limited to 60/hour. Resets at ${resetLabel(
+					ctx.rate.resetAt
+				)}. Sign in with GitHub for 5,000 requests/hour.`,
 				403
 			);
 		}
 		throw new GithubError(
 			'rate-limit',
-			'GitHub returned 403 (secondary rate limit or quota). Wait a minute and retry.',
+			'GitHub is rate limiting requests. Wait a minute and try again.',
 			403
 		);
 	}
@@ -355,10 +365,8 @@ export async function loadRepoViaRest(
 	if (ctx.rate !== null && ctx.rate.remaining <= RATE_RESERVE) {
 		throw new GithubError(
 			'rate-limit',
-			`GitHub rate limit nearly exhausted (${ctx.rate.remaining}/${ctx.rate.limit} left).` +
-				` Resets ${
-					ctx.rate.resetAt ? new Date(ctx.rate.resetAt).toLocaleTimeString() : 'within the hour'
-				}. Sign in with GitHub for 5,000 req/hr.`,
+			`GitHub rate limit nearly exhausted (${ctx.rate.remaining}/${ctx.rate.limit} requests left).` +
+				` Resets at ${resetLabel(ctx.rate.resetAt)}. Sign in with GitHub for 5,000 requests/hour.`,
 			403
 		);
 	}

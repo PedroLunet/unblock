@@ -120,7 +120,7 @@
 			: updatedDate.format(date);
 	}
 
-	let scopeValue = $derived(scope === 'open' ? 'Open only' : 'All issues');
+	let scopeValue = $derived(scope === 'open' ? 'Open issues' : 'All issues');
 	let milestoneValue = $derived(
 		selectionSummary(milestones, options.milestones, 'All milestones', 'milestones')
 	);
@@ -876,7 +876,7 @@
 							onchange={() => chooseScope('open')}
 						/>
 						<span class="option-copy">
-							<span class="option-label">Open only</span>
+							<span class="option-label">Open issues</span>
 							<span class="option-hint">Hide closed issues</span>
 						</span>
 					</label>
