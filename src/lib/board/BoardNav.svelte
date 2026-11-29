@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { cubicOut } from 'svelte/easing';
+	import { cubicOut, linear } from 'svelte/easing';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
 	import type { TransitionConfig } from 'svelte/transition';
@@ -13,6 +13,7 @@
 	import { NO_ITERATION } from '#lib/board/graph.ts';
 	import type { BoardCounts, FilterOptions } from '#lib/board/graph.ts';
 	import type { FetchScope, ProjectIterations } from '#lib/github';
+	import Drawer from '#lib/ui/Drawer.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 
 	type MenuId = 'scope' | 'milestone' | 'iteration' | 'assignee' | 'stats' | 'account';
@@ -74,11 +75,9 @@
 		onissueselect
 	}: Props = $props();
 
-	const MENU_GAP = 10;
+	const MENU_GAP = 14;
 	const VIEWPORT_PAD = 12;
 	const RAIL_COLLAPSED_KEY = 'unblock:rail-collapsed';
-	const FOCUSABLE =
-		'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 	const motion = new MediaQuery('(prefers-reduced-motion: reduce)', false);
 	const compact = new MediaQuery('(max-width: 767px), (max-height: 540px)', false);
 	const updatedTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -275,29 +274,48 @@
 		shownMenu === 'milestone' || shownMenu === 'iteration' || shownMenu === 'assignee'
 	);
 
-	interface PopParams {
-		mobile: boolean;
+	// A damped spring, not a fixed bezier: the panel leaves the rail quickly,
+	// then settles through a small overshoot. Normalised so the transition
+	// lands exactly on scale 1 instead of snapping from a residual bounce.
+	const SPRING_ENTER_MS = 300;
+	const SPRING_DAMPING = 0.55;
+	const SPRING_FREQUENCY = 8.5;
+
+	function springOut(t: number): number {
+		const damped = SPRING_FREQUENCY * Math.sqrt(1 - SPRING_DAMPING ** 2);
+		const response = (time: number) =>
+			1 -
+			Math.exp(-SPRING_DAMPING * SPRING_FREQUENCY * time) *
+				(Math.cos(damped * time) +
+					((SPRING_DAMPING * SPRING_FREQUENCY) / damped) * Math.sin(damped * time));
+		const residual = response(1) - 1;
+		const settle = t * t * (3 - 2 * t);
+		return response(t) - residual * settle;
 	}
 
-	function popIn(node: Element, params: PopParams): TransitionConfig {
+	// Svelte always passes the transitioning node; these are property-only.
+	// eslint-disable-next-line @typescript-eslint/no-unused-vars
+	function popIn(node: Element): TransitionConfig {
 		return {
-			duration: motion.current ? 0 : params.mobile ? 220 : 150,
-			easing: cubicOut,
-			css: (t) =>
-				params.mobile
-					? `opacity:${t};transform:translateY(${12 * (1 - t)}px)`
-					: `opacity:${t};transform:scale(${0.97 + 0.03 * t})`
+			duration: motion.current ? 0 : SPRING_ENTER_MS,
+			easing: linear,
+			// `t` stays linear here so the geometry can spring while the surface
+			// fades on its own ease. Coupling opacity to the spring would make it
+			// flicker through the tiny undershoot at the end of the settle.
+			css: (t) => {
+				const spring = springOut(t);
+				const fade = cubicOut(Math.min(1, t / 0.45));
+				return `opacity:${fade};transform:translateX(${-10 * (1 - spring)}px) scale(${0.94 + 0.06 * spring})`;
+			}
 		};
 	}
 
-	function popOut(node: Element, params: PopParams): TransitionConfig {
+	// eslint-disable-next-line @typescript-eslint/no-unused-vars
+	function popOut(node: Element): TransitionConfig {
 		return {
-			duration: motion.current ? 0 : params.mobile ? 160 : 110,
+			duration: motion.current ? 0 : 120,
 			easing: cubicOut,
-			css: (t) =>
-				params.mobile
-					? `opacity:${t};transform:translateY(${8 * (1 - t)}px)`
-					: `opacity:${t};transform:scale(${0.985 + 0.015 * t})`
+			css: (t) => `opacity:${t};transform:translateX(${-4 * (1 - t)}px) scale(${0.99 + 0.01 * t})`
 		};
 	}
 
@@ -433,13 +451,17 @@
 		if (!menuTrigger || !menuEl) return;
 
 		const triggerRect = menuTrigger.getBoundingClientRect();
+		const railRect = railEl?.getBoundingClientRect();
 		const width = menuEl.offsetWidth;
 		const height = menuEl.offsetHeight;
 		const viewportWidth = window.innerWidth;
 		const viewportHeight = window.innerHeight;
+		// The popover leaves the black column with a real gutter instead of
+		// sitting flush against its edge, so the rail reads as the anchor.
+		const anchorRight = railRect?.right ?? triggerRect.right;
 		const left = Math.max(
 			VIEWPORT_PAD,
-			Math.min(triggerRect.right + MENU_GAP, viewportWidth - width - VIEWPORT_PAD)
+			Math.min(anchorRight + MENU_GAP, viewportWidth - width - VIEWPORT_PAD)
 		);
 		const centeredTop = triggerRect.top + triggerRect.height / 2 - height / 2;
 		const top = Math.max(
@@ -463,67 +485,36 @@
 			if (searchOpen && searchEl && !searchEl.contains(target)) searchOpen = false;
 			return;
 		}
+		// On compact screens the Drawer owns the scrim and outside dismissal.
+		if (isMobile) return;
 		if (railEl?.contains(target) || menuEl?.contains(target)) return;
 		closeMenu(false);
 	}
 
 	function handleKeydown(event: KeyboardEvent): void {
-		if (menu === null) {
-			if (event.key === 'Escape' && searchOpen) {
+		if (menu !== null) {
+			// Mobile focus trapping and Escape belong to the Drawer shell.
+			if (!isMobile && event.key === 'Escape') {
 				event.preventDefault();
-				searchQuery = '';
-				searchOpen = false;
-				return;
-			}
-			if (isMobile && panelOpen && event.key === 'Escape') {
-				event.preventDefault();
-				closePanel(true);
+				closeMenu();
 			}
 			return;
 		}
 
-		if (event.key === 'Escape') {
+		if (event.key === 'Escape' && searchOpen) {
 			event.preventDefault();
-			closeMenu();
+			searchQuery = '';
+			searchOpen = false;
 			return;
 		}
-
-		if (event.key === 'Tab' && isMobile) trapFocus(event);
-	}
-
-	function trapFocus(event: KeyboardEvent): void {
-		if (!menuEl) return;
-
-		const focusables = Array.from(menuEl.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-			(element) => element.getClientRects().length > 0
-		);
-
-		if (focusables.length === 0) {
+		if (isMobile && panelOpen && event.key === 'Escape') {
 			event.preventDefault();
-			menuEl.focus({ preventScroll: true });
-			return;
-		}
-
-		const first = focusables[0];
-		const last = focusables[focusables.length - 1];
-		const active = document.activeElement;
-
-		if (event.shiftKey) {
-			if (active === first || active === menuEl || !menuEl.contains(active)) {
-				event.preventDefault();
-				last.focus();
-			}
-			return;
-		}
-
-		if (active === last || active === menuEl || !menuEl.contains(active)) {
-			event.preventDefault();
-			first.focus();
+			closePanel(true);
 		}
 	}
 
 	function handleFocusIn(event: FocusEvent): void {
-		if (menu === null) return;
+		if (menu === null || isMobile) return;
 		const target = event.target;
 		if (!(target instanceof Node)) return;
 		if (railEl?.contains(target) || menuEl?.contains(target)) return;
@@ -537,13 +528,25 @@
 	$effect(() => {
 		const current = menu;
 		const mobile = isMobile;
-		if (current === null) return;
+		// The Drawer shell focuses its own panel on compact screens.
+		if (current === null || mobile) return;
 
 		void tick().then(() => {
 			if (menu !== current || !menuEl) return;
-			if (!mobile) positionMenu();
+			positionMenu();
 			menuEl.focus({ preventScroll: true });
 		});
+	});
+
+	$effect(() => {
+		const el = railEl;
+		if (!el || isMobile) return;
+
+		// The rail animates its width when collapsed; keep a popover that is
+		// opened mid-transition on the same 14px gutter.
+		const observer = new ResizeObserver(() => positionMenu());
+		observer.observe(el);
+		return () => observer.disconnect();
 	});
 
 	$effect(() => {
@@ -945,33 +948,197 @@
 	></button>
 {/if}
 
-{#if menu !== null && isMobile}
-	<button
-		type="button"
-		class="rail-menu-scrim"
-		aria-label="Close menu"
-		tabindex="-1"
-		onpointerdown={(event) => {
-			event.stopPropagation();
-			closeMenu(false);
-		}}
-		onclick={(event) => event.preventDefault()}
-		in:fade={{ duration: motion.current ? 0 : 180 }}
-		out:fade={{ duration: motion.current ? 0 : 140 }}
-	></button>
-{/if}
+{#snippet menuOptions()}
+	{#if shownMenu === 'scope'}
+		<div class="menu-list" role="radiogroup" aria-label="Scope options">
+			<label class="menu-option">
+				<input
+					type="radio"
+					class="menu-check menu-check-radio"
+					name="board-scope"
+					checked={scope === 'open'}
+					onchange={() => chooseScope('open')}
+				/>
+				<span class="option-copy">
+					<span class="option-label">Open issues</span>
+					<span class="option-hint">Hide closed issues</span>
+				</span>
+			</label>
+			<label class="menu-option">
+				<input
+					type="radio"
+					class="menu-check menu-check-radio"
+					name="board-scope"
+					checked={scope === 'all'}
+					onchange={() => chooseScope('all')}
+				/>
+				<span class="option-copy">
+					<span class="option-label">All issues</span>
+					<span class="option-hint">Include closed issues</span>
+				</span>
+			</label>
+		</div>
+	{:else if shownMenu === 'milestone'}
+		<div class="menu-list" role="group" aria-label="Milestone filter">
+			{#each options.milestones as option (option.value)}
+				<label class="menu-option">
+					<input
+						type="checkbox"
+						class="menu-check"
+						checked={milestones.includes(option.value)}
+						onchange={() => toggleMilestone(option.value)}
+					/>
+					<span class="option-copy">
+						<span class="option-label">{option.label}</span>
+					</span>
+				</label>
+			{:else}
+				<p class="menu-note">No milestones in this view.</p>
+			{/each}
+		</div>
+	{:else if shownMenu === 'iteration'}
+		{#if projectIterations === 'no-access'}
+			<div class="menu-list">
+				<p class="menu-note">
+					Iterations come from GitHub Projects (v2) and need read access to your projects.
+				</p>
+				{#if session.user}
+					<form method="GET" action={resolve('/auth/github/start')}>
+						<input type="hidden" name="next" value={authNext} />
+						<input type="hidden" name="projects" value="1" />
+						<button type="submit" class="menu-option">
+							<span class="option-copy">
+								<span class="option-label">Enable iterations</span>
+								<span class="option-hint">Read-only access to GitHub Projects</span>
+							</span>
+						</button>
+					</form>
+				{:else if session.configured && !session.loading}
+					<form method="GET" action={resolve('/auth/github/start')}>
+						<input type="hidden" name="next" value={authNext} />
+						<input type="hidden" name="projects" value="1" />
+						<button type="submit" class="menu-option">
+							<span class="option-copy">
+								<span class="option-label">Sign in to see iterations</span>
+								<span class="option-hint">Needs read access to GitHub Projects</span>
+							</span>
+						</button>
+					</form>
+				{:else if session.loading}
+					<p class="menu-note menu-loading">
+						<Ring size={11} />
+						Checking GitHub session…
+					</p>
+				{:else}
+					<p class="menu-note">GitHub sign-in is not configured on this deployment.</p>
+				{/if}
+			</div>
+		{:else if projectIterations === 'unavailable'}
+			<div class="menu-body">
+				<p class="menu-note">
+					Iteration data could not be read from GitHub Projects. Refresh the board to retry.
+				</p>
+			</div>
+		{:else}
+			<div class="menu-list" role="group" aria-label="Iteration filter">
+				{#each options.iterations as option (option.value)}
+					<label class="menu-option">
+						<input
+							type="checkbox"
+							class="menu-check"
+							checked={iterations.includes(option.value)}
+							onchange={() => toggleIteration(option.value)}
+						/>
+						<span class="option-copy">
+							<span class="option-label">{option.label}</span>
+							{#if option.hint}
+								<span class="option-hint">{option.hint}</span>
+							{/if}
+						</span>
+					</label>
+				{/each}
+				{#if !hasIterationOptions}
+					<p class="menu-note">No iteration values found in this repository's projects.</p>
+				{/if}
+			</div>
+		{/if}
+	{:else if shownMenu === 'assignee'}
+		<div class="menu-list" role="group" aria-label="Assignee filter">
+			{#each options.assignees as option (option.value)}
+				<label class="menu-option">
+					<input
+						type="checkbox"
+						class="menu-check"
+						checked={assignees.includes(option.value)}
+						onchange={() => toggleAssignee(option.value)}
+					/>
+					<span class="option-copy">
+						<span class="option-label">{option.label}</span>
+					</span>
+				</label>
+			{:else}
+				<p class="menu-note">No assignees in this view.</p>
+			{/each}
+		</div>
+	{:else if shownMenu === 'stats'}
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		<div class="menu-body" role="region" tabindex="0" aria-label="Data notes details">
+			{#if loading}
+				<p class="menu-status">
+					<Issue size={12} color="var(--color-brand-strong)" />
+					{progress || 'Loading repository…'}
+				</p>
+			{/if}
 
-{#if menu !== null}
-	<div class="rail-menu-anchor" class:is-sheet={isMobile} style={isMobile ? '' : menuStyle}>
+			{#if warnings.length > 0}
+				<div class="notes">
+					<p class="notes-title">
+						<Icon name="alert" size={13} />
+						Data notes ({warnings.length})
+					</p>
+					<ul class="notes-list">
+						{#each warnings as warning, index (index)}
+							<li>{warning}</li>
+						{/each}
+					</ul>
+				</div>
+			{:else}
+				<p class="menu-note">No data notes for this view.</p>
+			{/if}
+			<p class="menu-note">
+				Dependencies come from GitHub’s native issue Relationships attribute only. Nothing is parsed
+				from issue text.
+			</p>
+		</div>
+	{:else if shownMenu === 'account'}
+		<div class="menu-body account-body">
+			<AuthControls next={authNext} showPrivateChoice showUnavailable onsignout={handleSignedOut} />
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet sheetHeader()}
+	<div class="sheet-head">
+		<span class="menu-title">{menuTitle}</span>
+		{#if menuSelectionCount > 0}
+			<span class="menu-count">{menuSelectionCount} selected</span>
+			<button type="button" class="sheet-clear" onclick={clearCurrentFilter}>Clear</button>
+		{:else if isMultiFilterMenu}
+			<span class="menu-count">All</span>
+		{/if}
+	</div>
+{/snippet}
+
+{#if menu !== null && !isMobile}
+	<div class="rail-menu-anchor" style={menuStyle}>
 		<div
 			bind:this={menuEl}
 			class="rail-menu"
 			role="dialog"
 			aria-label={menuTitle}
-			aria-modal={isMobile ? 'true' : undefined}
 			tabindex="-1"
-			in:popIn={{ mobile: isMobile }}
-			out:popOut={{ mobile: isMobile }}
+			in:popIn
+			out:popOut
 		>
 			<div class="menu-head">
 				<span class="menu-title">{menuTitle}</span>
@@ -991,179 +1158,24 @@
 				</button>
 			</div>
 
-			{#if shownMenu === 'scope'}
-				<div class="menu-list" role="radiogroup" aria-label="Scope options">
-					<label class="menu-option">
-						<input
-							type="radio"
-							class="menu-check menu-check-radio"
-							name="board-scope"
-							checked={scope === 'open'}
-							onchange={() => chooseScope('open')}
-						/>
-						<span class="option-copy">
-							<span class="option-label">Open issues</span>
-							<span class="option-hint">Hide closed issues</span>
-						</span>
-					</label>
-					<label class="menu-option">
-						<input
-							type="radio"
-							class="menu-check menu-check-radio"
-							name="board-scope"
-							checked={scope === 'all'}
-							onchange={() => chooseScope('all')}
-						/>
-						<span class="option-copy">
-							<span class="option-label">All issues</span>
-							<span class="option-hint">Include closed issues</span>
-						</span>
-					</label>
-				</div>
-			{:else if shownMenu === 'milestone'}
-				<div class="menu-list" role="group" aria-label="Milestone filter">
-					{#each options.milestones as option (option.value)}
-						<label class="menu-option">
-							<input
-								type="checkbox"
-								class="menu-check"
-								checked={milestones.includes(option.value)}
-								onchange={() => toggleMilestone(option.value)}
-							/>
-							<span class="option-copy">
-								<span class="option-label">{option.label}</span>
-							</span>
-						</label>
-					{:else}
-						<p class="menu-note">No milestones in this view.</p>
-					{/each}
-				</div>
-			{:else if shownMenu === 'iteration'}
-				{#if projectIterations === 'no-access'}
-					<div class="menu-list">
-						<p class="menu-note">
-							Iterations come from GitHub Projects (v2) and need read access to your projects.
-						</p>
-						{#if session.user}
-							<form method="GET" action={resolve('/auth/github/start')}>
-								<input type="hidden" name="next" value={authNext} />
-								<input type="hidden" name="projects" value="1" />
-								<button type="submit" class="menu-option">
-									<span class="option-copy">
-										<span class="option-label">Enable iterations</span>
-										<span class="option-hint">Read-only access to GitHub Projects</span>
-									</span>
-								</button>
-							</form>
-						{:else if session.configured && !session.loading}
-							<form method="GET" action={resolve('/auth/github/start')}>
-								<input type="hidden" name="next" value={authNext} />
-								<input type="hidden" name="projects" value="1" />
-								<button type="submit" class="menu-option">
-									<span class="option-copy">
-										<span class="option-label">Sign in to see iterations</span>
-										<span class="option-hint">Needs read access to GitHub Projects</span>
-									</span>
-								</button>
-							</form>
-						{:else if session.loading}
-							<p class="menu-note menu-loading">
-								<Ring size={11} />
-								Checking GitHub session…
-							</p>
-						{:else}
-							<p class="menu-note">GitHub sign-in is not configured on this deployment.</p>
-						{/if}
-					</div>
-				{:else if projectIterations === 'unavailable'}
-					<div class="menu-body">
-						<p class="menu-note">
-							Iteration data could not be read from GitHub Projects. Refresh the board to retry.
-						</p>
-					</div>
-				{:else}
-					<div class="menu-list" role="group" aria-label="Iteration filter">
-						{#each options.iterations as option (option.value)}
-							<label class="menu-option">
-								<input
-									type="checkbox"
-									class="menu-check"
-									checked={iterations.includes(option.value)}
-									onchange={() => toggleIteration(option.value)}
-								/>
-								<span class="option-copy">
-									<span class="option-label">{option.label}</span>
-									{#if option.hint}
-										<span class="option-hint">{option.hint}</span>
-									{/if}
-								</span>
-							</label>
-						{/each}
-						{#if !hasIterationOptions}
-							<p class="menu-note">No iteration values found in this repository's projects.</p>
-						{/if}
-					</div>
-				{/if}
-			{:else if shownMenu === 'assignee'}
-				<div class="menu-list" role="group" aria-label="Assignee filter">
-					{#each options.assignees as option (option.value)}
-						<label class="menu-option">
-							<input
-								type="checkbox"
-								class="menu-check"
-								checked={assignees.includes(option.value)}
-								onchange={() => toggleAssignee(option.value)}
-							/>
-							<span class="option-copy">
-								<span class="option-label">{option.label}</span>
-							</span>
-						</label>
-					{:else}
-						<p class="menu-note">No assignees in this view.</p>
-					{/each}
-				</div>
-			{:else if shownMenu === 'stats'}
-				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-				<div class="menu-body" role="region" tabindex="0" aria-label="Data notes details">
-					{#if loading}
-						<p class="menu-status">
-							<Issue size={12} color="var(--color-brand-strong)" />
-							{progress || 'Loading repository…'}
-						</p>
-					{/if}
-
-					{#if warnings.length > 0}
-						<div class="notes">
-							<p class="notes-title">
-								<Icon name="alert" size={13} />
-								Data notes ({warnings.length})
-							</p>
-							<ul class="notes-list">
-								{#each warnings as warning, index (index)}
-									<li>{warning}</li>
-								{/each}
-							</ul>
-						</div>
-					{:else}
-						<p class="menu-note">No data notes for this view.</p>
-					{/if}
-					<p class="menu-note">
-						Dependencies come from GitHub’s native issue Relationships attribute only. Nothing is
-						parsed from issue text.
-					</p>
-				</div>
-			{:else if shownMenu === 'account'}
-				<div class="menu-body account-body">
-					<AuthControls
-						next={authNext}
-						showPrivateChoice
-						showUnavailable
-						onsignout={handleSignedOut}
-					/>
-				</div>
-			{/if}
+			{@render menuOptions()}
 		</div>
 	</div>
+{/if}
+
+{#if isMobile}
+	<Drawer
+		open={menu !== null}
+		onclose={() => closeMenu()}
+		label={menuTitle}
+		width={380}
+		sheet
+		header={sheetHeader}
+	>
+		<div class="sheet-menu">
+			{@render menuOptions()}
+		</div>
+	</Drawer>
 {/if}
 
 <svelte:window
@@ -1819,44 +1831,20 @@
 		touch-action: none;
 	}
 
-	.rail-menu-scrim {
-		box-sizing: border-box;
-		position: fixed;
-		inset: 0;
-		z-index: 54;
-		margin: 0;
-		padding: 0;
-		border: 0;
-		border-radius: 0;
-		background: rgb(29 29 29 / 0.28);
-		cursor: default;
-		touch-action: none;
-	}
-
-	.rail-menu-anchor.is-sheet {
-		inset: auto max(12px, env(safe-area-inset-right, 0px))
-			max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
-		z-index: 56;
-	}
-
-	.rail-menu-anchor.is-sheet .rail-menu {
-		width: 100%;
-		max-height: min(78dvh, 620px);
-		transform-origin: center bottom;
-	}
-
 	.rail-menu {
 		display: flex;
 		flex-direction: column;
-		width: min(288px, calc(100vw - 96px));
-		max-height: min(72dvh, 540px);
+		width: min(300px, calc(100vw - 96px));
+		max-height: min(72dvh, 560px);
 		overflow: hidden;
-		border: 1px solid var(--color-line);
-		border-radius: 12px;
+		border: 1.5px solid var(--color-brand);
+		border-radius: 14px;
 		background: var(--color-paper);
 		box-shadow:
-			0 16px 32px -26px rgb(29 29 29 / 0.3),
-			0 6px 14px -12px rgb(29 29 29 / 0.12);
+			0 0 0 3px color-mix(in oklab, var(--color-brand) 9%, transparent),
+			0 28px 56px -34px rgb(16 16 16 / 0.42),
+			0 12px 24px -18px rgb(16 16 16 / 0.18),
+			inset 0 1px 0 rgb(255 255 255 / 0.7);
 		transform-origin: left var(--menu-origin-y, 50%);
 		outline: none;
 	}
@@ -1866,18 +1854,19 @@
 		flex: none;
 		align-items: center;
 		gap: 8px;
-		padding: 8px 8px 8px 12px;
-		border-bottom: 1px solid color-mix(in oklab, var(--color-line) 82%, transparent);
+		padding: 11px 9px 10px 13px;
+		border-bottom: 1px solid color-mix(in oklab, var(--color-line) 80%, transparent);
+		background: color-mix(in oklab, var(--color-brand) 4%, var(--color-paper));
 	}
 
 	.menu-title {
 		margin-right: auto;
-		color: var(--color-quiet);
+		color: var(--color-ink);
 		font-family: var(--font-sans);
 		font-size: 10.5px;
 		font-weight: 600;
 		line-height: 1;
-		letter-spacing: 0.06em;
+		letter-spacing: 0.07em;
 		text-transform: uppercase;
 	}
 
@@ -1905,7 +1894,13 @@
 		line-height: 1;
 		cursor: pointer;
 		touch-action: manipulation;
-		transition: background-color 120ms ease;
+		transition:
+			background-color 120ms ease,
+			transform 100ms ease-out;
+	}
+
+	.menu-reset:active {
+		transform: scale(0.94);
 	}
 
 	.menu-reset:focus-visible {
@@ -1929,7 +1924,12 @@
 		touch-action: manipulation;
 		transition:
 			background-color 120ms ease,
-			color 120ms ease;
+			color 120ms ease,
+			transform 100ms ease-out;
+	}
+
+	.menu-close:active {
+		transform: scale(0.94);
 	}
 
 	.menu-close:focus-visible {
@@ -1940,11 +1940,11 @@
 	.menu-list {
 		display: flex;
 		flex-direction: column;
-		gap: 1px;
+		gap: 2px;
 		min-height: 0;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		padding: 6px;
+		padding: 7px 6px 6px;
 		scrollbar-width: thin;
 		scrollbar-color: var(--color-warm) transparent;
 	}
@@ -1956,10 +1956,10 @@
 		gap: 9px;
 		box-sizing: border-box;
 		width: 100%;
-		min-height: 34px;
-		padding: 6px 9px;
+		min-height: 36px;
+		padding: 7px 9px;
 		border: 0;
-		border-radius: 6px;
+		border-radius: 7px;
 		background: transparent;
 		color: var(--color-ink);
 		font-family: inherit;
@@ -1967,7 +1967,9 @@
 		cursor: pointer;
 		touch-action: manipulation;
 		user-select: none;
-		transition: background-color 120ms ease;
+		transition:
+			background-color 120ms ease,
+			box-shadow 120ms ease;
 	}
 
 	.menu-option:has(.menu-check:focus-visible) {
@@ -1976,7 +1978,12 @@
 	}
 
 	.menu-option:has(.menu-check:checked) {
-		background: color-mix(in oklab, var(--color-brand) 8%, transparent);
+		background: color-mix(in oklab, var(--color-brand) 9%, transparent);
+		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-brand) 22%, transparent);
+	}
+
+	.menu-option:active {
+		background: color-mix(in oklab, var(--color-brand) 14%, transparent);
 	}
 
 	.menu-check {
@@ -2152,6 +2159,107 @@
 		padding: 12px;
 	}
 
+	/* Compact screens reuse the Drawer shell; the body is already padded and
+	   scrollable, so the popover list drops its own frame and scrolling. */
+	.sheet-head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-height: 26px;
+		padding-right: 42px;
+	}
+
+	.sheet-head .menu-title {
+		font-size: 11.5px;
+		letter-spacing: 0.07em;
+	}
+
+	.sheet-head .menu-count {
+		font-size: 10.5px;
+	}
+
+	.sheet-clear {
+		flex: none;
+		margin-left: 2px;
+		padding: 5px 7px;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--color-brand-deep);
+		font-family: inherit;
+		font-size: 12px;
+		font-weight: 500;
+		line-height: 1.2;
+		cursor: pointer;
+		touch-action: manipulation;
+		transition: background-color 120ms ease;
+	}
+
+	.sheet-clear:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 1px;
+	}
+
+	.sheet-clear:active {
+		background: var(--color-chip);
+	}
+
+	.sheet-menu {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - 10px));
+	}
+
+	.sheet-menu .menu-list,
+	.sheet-menu .menu-body {
+		max-height: none;
+		overflow: visible;
+		padding: 0;
+	}
+
+	.sheet-menu .menu-list {
+		gap: 2px;
+	}
+
+	.sheet-menu .menu-option {
+		min-height: 46px;
+		padding: 9px 10px;
+		border-radius: 9px;
+	}
+
+	.sheet-menu .option-label {
+		font-size: 14px;
+	}
+
+	.sheet-menu .option-hint {
+		font-size: 11px;
+	}
+
+	.sheet-menu .menu-check {
+		width: 20px;
+		height: 20px;
+		border-radius: 5px;
+	}
+
+	.sheet-menu .menu-check-radio {
+		border-radius: 50%;
+	}
+
+	.sheet-menu .menu-note {
+		margin: 4px 2px 0;
+		font-size: 11.5px;
+		line-height: 1.5;
+	}
+
+	.sheet-menu .notes-list {
+		font-size: 12.5px;
+	}
+
+	.sheet-menu .account-body {
+		padding: 0;
+	}
+
 	@media (hover: hover) and (pointer: fine) {
 		.rail-brand:hover .brand-title,
 		.rail-repo:hover,
@@ -2192,6 +2300,15 @@
 		.menu-reset:hover,
 		.menu-option:hover {
 			background: color-mix(in oklab, var(--color-chip) 72%, transparent);
+			color: var(--color-ink);
+		}
+
+		.menu-option:has(.menu-check:checked):hover {
+			background: color-mix(in oklab, var(--color-brand) 13%, transparent);
+		}
+
+		.sheet-clear:hover {
+			background: var(--color-chip);
 			color: var(--color-ink);
 		}
 
@@ -2257,6 +2374,18 @@
 		.menu-reset {
 			padding: 8px 6px;
 			font-size: 10px;
+		}
+
+		.sheet-clear {
+			position: relative;
+			padding: 5px 8px;
+			font-size: 12.5px;
+		}
+
+		.sheet-clear::after {
+			content: '';
+			position: absolute;
+			inset: -10px -4px;
 		}
 
 		.account-body :global(button) {
@@ -2431,9 +2560,12 @@
 
 	@media (prefers-contrast: more) {
 		.rail,
-		.rail-menu,
 		.rail-search-results {
 			border-color: var(--color-muted);
+		}
+
+		.rail-menu {
+			border-color: var(--color-brand-deep);
 		}
 
 		.rail-label {
@@ -2466,8 +2598,14 @@
 		.menu-reset,
 		.menu-check,
 		.menu-check::after,
+		.sheet-clear,
 		.overview-notes {
 			transition-duration: 0ms;
+		}
+
+		.menu-close:active,
+		.menu-reset:active {
+			transform: none;
 		}
 
 		.rail-search .rail-search-trigger,
