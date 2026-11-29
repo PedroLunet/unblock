@@ -65,11 +65,19 @@
 	);
 	let updatedLabel = $derived(daysAgo === 0 ? 'today' : `${daysAgo}d ago`);
 
+	let mergedByPR = $derived(issue.linkedPRs.some((pr) => pr.state === 'merged'));
+	let mergeUnknown = $derived(issue.linkedPRs.some((pr) => pr.mergeStateUnknown));
+	// A full scan that found no merged PR means the issue was closed as not
+	// planned; an incomplete (or ambiguous) scan cannot tell, so it keeps the
+	// neutral gray.
+	let closedTone = $derived(
+		mergedByPR ? 'merged' : issue.prScan === 'full' && !mergeUnknown ? 'dropped' : 'closed'
+	);
 	let tone = $derived(
 		openBlockers > 0
 			? 'blocked'
 			: issue.state === 'closed'
-				? 'closed'
+				? closedTone
 				: issue.assignees.length > 0
 					? 'assigned'
 					: 'unassigned'
