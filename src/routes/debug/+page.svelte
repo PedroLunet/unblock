@@ -1,6 +1,8 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { Issue } from 'loadsv';
+	import logo from '#lib/assets/unblock-logo.svg';
 	import AuthControls from '#lib/auth/AuthControls.svelte';
 	import { session } from '#lib/auth/session.svelte.ts';
 	import { GithubError, loadRepo, parseRepoInput, resolveRef } from '#lib/github';
@@ -142,30 +144,59 @@
 	}
 </script>
 
-<div class="page-safe-x mx-auto max-w-5xl py-8">
-	<header class="mb-6">
-		<h1 class="text-lg font-bold text-neutral-900">unblock</h1>
-		<p class="text-sm text-neutral-600">GitHub issue &amp; dependency board — Step 1 data check</p>
+<svelte:head>
+	<title>Data check · unblock</title>
+	<meta name="theme-color" content="#f5f2ee" />
+	<meta
+		name="description"
+		content="Developer view of the issue data unblock loads from GitHub: relationships, linked pull requests and the API budget."
+	/>
+</svelte:head>
+
+<main class="page-safe-x mx-auto max-w-5xl py-8">
+	<header class="mb-8 flex flex-wrap items-start justify-between gap-4 border-b border-line pb-6">
+		<div>
+			<a
+				class="inline-flex items-center gap-2.5 rounded-lg text-[15px] font-semibold tracking-[-0.015em] text-ink no-underline"
+				href={resolve('/')}
+			>
+				<img src={logo} alt="" width="26" height="26" />
+				unblock
+			</a>
+			<h1 class="mt-6 text-2xl font-semibold tracking-[-0.03em] text-ink">Data check</h1>
+			<p class="mt-1 max-w-xl text-sm leading-relaxed text-muted">
+				Fetch a repository and inspect the records the board builds from: issue state, native
+				relationships, linked pull requests and the API budget used.
+			</p>
+		</div>
+		<a class="text-xs font-medium text-brand-deep hover:underline" href={resolve('/')}>
+			Back to unblock
+		</a>
 	</header>
 
-	<section class="flex flex-col gap-3">
-		<div class="flex flex-col gap-1">
-			<div class="flex flex-wrap gap-2">
-				<input
-					type="text"
-					class="min-w-64 flex-1 rounded border border-neutral-300 px-2 py-1.5 text-sm"
-					placeholder="github.com/owner/repo or owner/repo"
-					bind:value={repoInput}
-				/>
-			</div>
+	<section class="flex flex-col gap-4 rounded-2xl border border-warm bg-paper p-4">
+		<div class="flex flex-col gap-1.5">
+			<label
+				for="debug-repository"
+				class="text-[11px] font-semibold tracking-[0.08em] text-muted uppercase"
+			>
+				Repository
+			</label>
+			<input
+				id="debug-repository"
+				type="text"
+				class="touch-target h-11 w-full rounded-lg border border-warm bg-paper px-3 text-sm text-ink placeholder:text-quiet focus:ring-2 focus:ring-brand/25 focus:outline-none"
+				placeholder="github.com/owner/repo or owner/repo"
+				bind:value={repoInput}
+			/>
 			{#if parsedInput}
-				<p class="text-xs text-neutral-500">Will load {parsedInput.owner}/{parsedInput.repo}</p>
+				<p class="text-xs text-quiet">Will load {parsedInput.owner}/{parsedInput.repo}</p>
 			{:else if inputError}
-				<p class="text-xs text-red-700">Enter owner/repo or a GitHub URL</p>
+				<p class="text-xs text-[#a9272a]">Enter owner/repo or a GitHub URL</p>
 			{/if}
 		</div>
 
-		<div class="flex flex-col gap-1">
+		<div class="flex flex-col gap-2 border-t border-line pt-4">
 			<AuthControls
 				next={authNext}
 				showPrivateChoice
@@ -174,44 +205,44 @@
 					loadErrorMessage = null;
 				}}
 			/>
-			<p class="text-xs text-neutral-500">
+			<p class="text-[11px] leading-relaxed text-quiet">
 				Sign in for private repositories, 5,000 requests/hour, and complete dependency data.
 			</p>
 		</div>
 
-		<div class="flex flex-wrap items-center gap-2">
-			<div class="inline-flex overflow-hidden rounded border border-neutral-300 text-sm">
+		<div class="flex flex-wrap items-center gap-3 border-t border-line pt-4">
+			<div class="inline-flex rounded-lg border border-warm bg-canvas p-0.5 text-sm">
 				<button
 					type="button"
-					class="border-r border-neutral-300 px-3 py-1.5 {scope === 'open'
-						? 'bg-neutral-900 text-white'
-						: 'bg-white text-neutral-900'}"
+					class="touch-target min-h-8 rounded-md px-3 py-1.5 transition-colors {scope === 'open'
+						? 'bg-paper text-ink shadow-sm'
+						: 'text-muted hover:text-ink'}"
 					onclick={() => setScope('open')}
 				>
-					Open Only
+					Open only
 				</button>
 				<button
 					type="button"
-					class="px-3 py-1.5 {scope === 'open'
-						? 'bg-white text-neutral-900'
-						: 'bg-neutral-900 text-white'}"
+					class="touch-target min-h-8 rounded-md px-3 py-1.5 transition-colors {scope === 'open'
+						? 'text-muted hover:text-ink'
+						: 'bg-paper text-ink shadow-sm'}"
 					onclick={() => setScope('all')}
 				>
-					Show Everything
+					All issues
 				</button>
 			</div>
 			<button
 				type="button"
-				class="rounded border border-neutral-300 bg-white px-3 py-1.5 text-sm text-neutral-900 disabled:text-neutral-400"
+				class="touch-target inline-flex min-h-9 items-center rounded-lg bg-brand-strong px-3.5 py-2 text-sm font-medium text-paper shadow-sm transition-[background-color,transform] hover:bg-brand-deep active:scale-[0.985] disabled:bg-warm disabled:text-quiet disabled:shadow-none"
 				disabled={!canLoad}
 				onclick={handleLoad}
 			>
-				Load board
+				Load data
 			</button>
 			{#if data}
 				<button
 					type="button"
-					class="rounded border border-neutral-300 bg-white px-3 py-1.5 text-sm text-neutral-900 disabled:text-neutral-400"
+					class="touch-target inline-flex min-h-9 items-center rounded-lg border border-warm bg-paper px-3.5 py-2 text-sm font-medium text-ink transition-colors hover:bg-canvas disabled:text-quiet"
 					disabled={!canLoad}
 					onclick={handleRefresh}
 				>
@@ -221,14 +252,14 @@
 		</div>
 
 		{#if loading}
-			<p class="flex items-center gap-2 text-sm text-neutral-500">
+			<p class="flex items-center gap-2 text-sm text-muted">
 				<Issue size={16} />
 				{progressMessage || 'Loading…'}
 			</p>
 		{/if}
 
 		{#if loadErrorMessage}
-			<div class="rounded border border-red-600 bg-red-50 p-3 text-sm text-red-700">
+			<div class="rounded-lg border border-alert/25 bg-[#fff2f1] p-3 text-sm text-[#a9272a]">
 				{loadErrorMessage}
 			</div>
 		{/if}
@@ -378,4 +409,4 @@
 			</details>
 		</section>
 	{/if}
-</div>
+</main>
