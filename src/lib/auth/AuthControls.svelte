@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { Ring } from 'loadsv';
 	import { cleanNext } from './next';
+	import { authFailureMessage } from './messages';
 	import { canReadProjects, canWriteIssues, session } from './session.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 
@@ -30,19 +31,8 @@
 	let hasProjectAccess = $derived(session.user ? canReadProjects(session.user.scopes) : false);
 
 	let authError = $derived(page.url.searchParams.get('auth') === 'error');
-	let authErrorReason = $derived(page.url.searchParams.get('reason') ?? '');
-	let authErrorMessage = $derived.by(() => {
-		switch (authErrorReason) {
-			case 'access_denied':
-				return 'GitHub sign-in was cancelled.';
-			case 'invalid_state':
-				return 'GitHub sign-in expired. Try again.';
-			case 'exchange_failed':
-				return 'GitHub could not complete sign-in. Try again.';
-			default:
-				return "GitHub sign-in didn't complete. Try again.";
-		}
-	});
+	let authErrorReason = $derived(page.url.searchParams.get('reason'));
+	let authErrorMessage = $derived(authFailureMessage(authErrorReason));
 
 	async function handleSignOut(): Promise<void> {
 		if (signingOut) return;
@@ -57,6 +47,10 @@
 </script>
 
 <div class="auth-panel">
+	{#if authError}
+		<p class="auth-error" role="alert">{authErrorMessage}</p>
+	{/if}
+
 	{#if session.user}
 		<div class="account-identity">
 			{#if session.user.avatarUrl}
@@ -89,7 +83,9 @@
 					<form method="GET" action={resolve('/auth/github/start')}>
 						<input type="hidden" name="next" value={target} />
 						<input type="hidden" name="write" value="1" />
-						<button type="submit" class="access-action">Enable</button>
+						<button type="submit" class="access-action" aria-label="Enable editing issues">
+							Enable
+						</button>
 					</form>
 				{/if}
 			</li>
@@ -106,7 +102,9 @@
 						<form method="GET" action={resolve('/auth/github/start')}>
 							<input type="hidden" name="next" value={target} />
 							<input type="hidden" name="private" value="1" />
-							<button type="submit" class="access-action">Enable</button>
+							<button type="submit" class="access-action" aria-label="Enable private repositories">
+								Enable
+							</button>
 						</form>
 					{/if}
 				</li>
@@ -123,7 +121,9 @@
 					<form method="GET" action={resolve('/auth/github/start')}>
 						<input type="hidden" name="next" value={target} />
 						<input type="hidden" name="projects" value="1" />
-						<button type="submit" class="access-action">Enable</button>
+						<button type="submit" class="access-action" aria-label="Enable project iterations">
+							Enable
+						</button>
 					</form>
 				{/if}
 			</li>
@@ -201,14 +201,10 @@
 				Continue with GitHub
 			</button>
 			<p class="auth-note">
-				Reads request no scopes. Editing adds <code>public_repo</code>; private repositories add
-				<code>repo</code>.
+				Editing adds <code>public_repo</code>; private repositories add <code>repo</code>;
+				iterations add <code>read:project</code>.
 			</p>
 		</form>
-	{/if}
-
-	{#if authError}
-		<p class="auth-error" role="alert">{authErrorMessage}</p>
 	{/if}
 </div>
 

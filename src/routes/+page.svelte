@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { goto, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import AuthControls from '#lib/auth/AuthControls.svelte';
@@ -14,7 +14,7 @@
 	let scope = $state<FetchScope>('open');
 	let repoField = $state<HTMLInputElement | null>(null);
 	let attempted = $state(false);
-	let authOpen = $state(false);
+	let authOpen = $state(page.url.searchParams.get('auth') === 'error');
 
 	let trimmedRepoInput = $derived(repoInput.trim());
 	let parsedInput = $derived(trimmedRepoInput === '' ? null : parseRepoInput(trimmedRepoInput));
@@ -40,6 +40,12 @@
 	function openAuth(): void {
 		authOpen = true;
 	}
+
+	function closeAuth(): void {
+		authOpen = false;
+		if (!page.url.searchParams.has('auth') && !page.url.searchParams.has('reason')) return;
+		void replaceState(resolve('/'), page.state);
+	}
 </script>
 
 <svelte:head>
@@ -57,22 +63,31 @@
 			<img src={mark} alt="" width="20" height="20" />
 			<span>unblock</span>
 		</a>
-		<button type="button" class="account" class:is-user={session.user} onclick={openAuth}>
-			{#if session.user}
-				{#if session.user.avatarUrl}
-					<img
-						class="account-avatar"
-						src={session.user.avatarUrl}
-						alt=""
-						referrerpolicy="no-referrer"
-					/>
+		{#if session.loading || session.configured || session.user}
+			<button
+				type="button"
+				class="account"
+				class:is-user={session.user}
+				aria-haspopup="dialog"
+				aria-expanded={authOpen}
+				onclick={openAuth}
+			>
+				{#if session.user}
+					{#if session.user.avatarUrl}
+						<img
+							class="account-avatar"
+							src={session.user.avatarUrl}
+							alt=""
+							referrerpolicy="no-referrer"
+						/>
+					{/if}
+					<span class="account-name">{signedInLabel}</span>
+				{:else}
+					<Icon name="github" size={15} />
+					<span>Sign in</span>
 				{/if}
-				<span class="account-name">{signedInLabel}</span>
-			{:else}
-				<Icon name="github" size={15} />
-				<span>Sign in</span>
-			{/if}
-		</button>
+			</button>
+		{/if}
 	</header>
 
 	<main class="entry-stage">
@@ -153,7 +168,7 @@
 
 <Drawer
 	open={authOpen}
-	onclose={() => (authOpen = false)}
+	onclose={closeAuth}
 	label={session.user ? 'GitHub account' : 'Sign in with GitHub'}
 	width={420}
 >

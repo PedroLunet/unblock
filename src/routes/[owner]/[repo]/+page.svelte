@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
+	import { replaceState } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { Edge } from '@xyflow/svelte';
 	import { SvelteFlowProvider } from '@xyflow/svelte';
@@ -10,6 +12,8 @@
 	import BoardNav from '#lib/board/BoardNav.svelte';
 	import IssueDrawer from '#lib/board/IssueDrawer.svelte';
 	import RefreshNotice from '#lib/board/RefreshNotice.svelte';
+	import { authFailureMessage } from '#lib/auth/messages.ts';
+	import { cleanNext } from '#lib/auth/next.ts';
 	import { session, canReadProjects } from '#lib/auth/session.svelte.ts';
 	import {
 		GithubError,
@@ -23,7 +27,15 @@
 		writeSnapshot
 	} from '#lib/github';
 	import { clearRepoCache } from '#lib/github/storage.ts';
-	import type { FetchScope, IssueRecord, IssueUpdate, RepoData, RepoDiff } from '#lib/github';
+	import Icon from '#lib/ui/Icon.svelte';
+	import type {
+		FetchScope,
+		GithubErrorKind,
+		IssueRecord,
+		IssueUpdate,
+		RepoData,
+		RepoDiff
+	} from '#lib/github';
 
 	interface PageParams {
 		owner: string;
@@ -39,6 +51,7 @@
 	interface LoadError {
 		message: string;
 		retry: 'load' | 'refresh';
+		kind: GithubErrorKind | null;
 	}
 
 	let { params }: { params: PageParams } = $props();
@@ -83,6 +96,33 @@
 	);
 	let projectIterations = $derived(data?.meta.projectIterations ?? 'no-access');
 	let authNext = $derived(page.url.pathname + page.url.search);
+	let authFailed = $state(page.url.searchParams.get('auth') === 'error');
+	let authFailReason = $state(page.url.searchParams.get('reason'));
+	let authFailureText = $derived(authFailureMessage(authFailReason));
+	let errorTitle = $derived.by(() => {
+		if (!error) return '';
+		if (error.kind === 'rate-limit') return 'GitHub is limiting requests';
+		if (error.kind === 'not-found') return 'Repository not found';
+		if (error.kind === 'auth') return 'GitHub sign-in needed';
+		return error.retry === 'refresh' ? 'Could not refresh the board' : 'Could not load the board';
+	});
+	let signInAction = $derived(
+		!!error &&
+			session.configured &&
+			!session.loading &&
+			(error.kind === 'auth' || (error.kind === 'rate-limit' && !session.user))
+	);
+	let signInLabel = $derived(session.user ? 'Sign in again' : 'Sign in with GitHub');
+	let privateAccessAction = $derived(
+		!!error &&
+			error.kind === 'not-found' &&
+			session.configured &&
+			!session.loading &&
+			!(session.user?.scopes.includes('repo') ?? false)
+	);
+	let privateAccessLabel = $derived(
+		session.user ? 'Enable private access' : 'Sign in for private access'
+	);
 	let filtersActive = $derived(
 		milestones.length > 0 || iterations.length > 0 || assignees.length > 0 || hasOpenPR
 	);
@@ -152,7 +192,7 @@
 	function handleError(err: unknown, retry: LoadError['retry']): void {
 		if (err instanceof GithubError) {
 			if (err.kind === 'auth') void session.refresh();
-			error = { message: err.message, retry };
+			error = { message: err.message, retry, kind: err.kind };
 			return;
 		}
 		console.error(err);
@@ -161,8 +201,15 @@
 				retry === 'refresh'
 					? 'Something went wrong while refreshing the repository.'
 					: 'Something went wrong while loading the repository.',
-			retry
+			retry,
+			kind: null
 		};
+	}
+
+	function dismissAuthFailure(): void {
+		authFailed = false;
+		if (!page.url.searchParams.has('auth') && !page.url.searchParams.has('reason')) return;
+		void replaceState(resolve(`/[owner]/[repo]?scope=${scope}`, { owner, repo }), page.state);
 	}
 
 	async function load(targetScope: FetchScope): Promise<void> {
@@ -481,20 +528,68 @@
 			</div>
 		{/if}
 
-		{#if error}
-			<div class="board-error" role="alert">
-				<p class="board-error-title">
-					{error.retry === 'refresh' ? 'Could not refresh the board' : 'Could not load the board'}
-				</p>
-				<p class="board-error-copy">{error.message}</p>
-				<div class="board-error-actions">
-					<button type="button" class="board-action is-danger" onclick={retry}>Retry</button>
-					{#if error.retry === 'refresh'}
-						<button type="button" class="board-action" onclick={() => (error = null)}>
-							Dismiss
-						</button>
-					{/if}
-				</div>
+		{#if error || authFailed}
+			<div class="board-alert-stack">
+				{#if error}
+					<div class="board-error" role="alert">
+						<p class="board-error-title">{errorTitle}</p>
+						<p class="board-error-copy">{error.message}</p>
+						<div class="board-error-actions">
+							{#if error.kind === 'not-found'}
+								{#if privateAccessAction}
+									<form method="GET" action={resolve('/auth/github/start')}>
+										<input type="hidden" name="next" value={cleanNext(authNext)} />
+										<input type="hidden" name="private" value="1" />
+										<button type="submit" class="board-action is-github">
+											<Icon name="github" size={13} />
+											{privateAccessLabel}
+										</button>
+									</form>
+								{/if}
+								<a class="board-action" href={resolve('/')}>Try another repository</a>
+							{:else}
+								{#if signInAction}
+									<form method="GET" action={resolve('/auth/github/start')}>
+										<input type="hidden" name="next" value={cleanNext(authNext)} />
+										<button type="submit" class="board-action is-github">
+											<Icon name="github" size={13} />
+											{signInLabel}
+										</button>
+									</form>
+								{/if}
+								<button type="button" class="board-action" onclick={retry}>Retry</button>
+							{/if}
+							{#if error.retry === 'refresh'}
+								<button type="button" class="board-action" onclick={() => (error = null)}>
+									Dismiss
+								</button>
+							{/if}
+						</div>
+					</div>
+				{/if}
+
+				{#if authFailed}
+					<div class="board-auth-notice" role="alert">
+						<div class="board-auth-notice-copy">
+							<p class="board-auth-notice-title">GitHub sign-in didn’t complete</p>
+							<p class="board-auth-notice-text">{authFailureText}</p>
+						</div>
+						<div class="board-auth-notice-actions">
+							{#if session.configured}
+								<form method="GET" action={resolve('/auth/github/start')}>
+									<input type="hidden" name="next" value={cleanNext(authNext)} />
+									<button type="submit" class="board-action is-github">
+										<Icon name="github" size={13} />
+										Try again
+									</button>
+								</form>
+							{/if}
+							<button type="button" class="board-action" onclick={dismissAuthFailure}>
+								Dismiss
+							</button>
+						</div>
+					</div>
+				{/if}
 			</div>
 		{/if}
 
@@ -631,18 +726,29 @@
 		line-height: 1.45;
 	}
 
-	.board-error {
+	.board-alert-stack {
 		position: absolute;
 		top: max(1rem, calc(env(safe-area-inset-top, 0px) + 0.5rem));
 		left: 50%;
 		z-index: 40;
-		width: min(400px, calc(100vw - 2rem));
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		width: min(440px, calc(100vw - 2rem));
+		transform: translateX(-50%);
+		pointer-events: none;
+	}
+
+	.board-alert-stack > :global(*) {
+		pointer-events: auto;
+	}
+
+	.board-error {
 		padding: 12px 14px;
 		border: 1px solid color-mix(in oklab, var(--color-alert) 20%, var(--color-line));
 		border-radius: 10px;
 		background: var(--color-paper);
 		box-shadow: 0 1px 2px rgb(29 29 29 / 0.04);
-		transform: translateX(-50%);
 	}
 
 	.board-error-title {
@@ -662,6 +768,8 @@
 
 	.board-error-actions {
 		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
 		gap: 8px;
 		margin-top: 12px;
 	}
@@ -670,6 +778,7 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
+		gap: 6px;
 		height: 32px;
 		padding: 0 12px;
 		border: 1px solid var(--color-warm);
@@ -679,14 +788,12 @@
 		font-family: inherit;
 		font-size: 12px;
 		font-weight: 500;
+		text-decoration: none;
 		cursor: pointer;
 		transition:
 			background-color 120ms ease,
+			border-color 120ms ease,
 			transform 100ms ease;
-	}
-
-	.board-action:hover {
-		background: var(--color-chip);
 	}
 
 	.board-action:active {
@@ -704,17 +811,56 @@
 		color: var(--color-paper);
 	}
 
-	.board-action.is-primary:hover {
-		background: var(--color-brand-deep);
+	.board-action.is-github {
+		border-color: #0b0b0b;
+		background: #0b0b0b;
+		color: var(--color-paper);
 	}
 
-	.board-action.is-danger {
-		border-color: color-mix(in oklab, var(--color-alert) 28%, var(--color-warm));
-		color: #a9272a;
+	@media (hover: hover) and (pointer: fine) {
+		.board-action:hover {
+			background: var(--color-chip);
+		}
+
+		.board-action.is-primary:hover {
+			background: var(--color-brand-deep);
+		}
+
+		.board-action.is-github:hover {
+			border-color: #242424;
+			background: #242424;
+		}
 	}
 
-	.board-action.is-danger:hover {
-		background: #fff2f1;
+	.board-auth-notice {
+		padding: 12px 14px;
+		border: 1px solid var(--color-line);
+		border-radius: 10px;
+		background: var(--color-paper);
+		box-shadow: 0 1px 2px rgb(29 29 29 / 0.04);
+	}
+
+	.board-auth-notice-title {
+		margin: 0;
+		color: var(--color-ink);
+		font-size: 13px;
+		font-weight: 600;
+		line-height: 1.35;
+	}
+
+	.board-auth-notice-text {
+		margin: 3px 0 0;
+		color: var(--color-muted);
+		font-size: 12px;
+		line-height: 1.45;
+	}
+
+	.board-auth-notice-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+		margin-top: 12px;
 	}
 
 	.board-empty {
@@ -755,7 +901,7 @@
 	}
 
 	@media (max-width: 767px), (max-height: 540px) {
-		.board-error {
+		.board-alert-stack {
 			top: calc(max(12px, env(safe-area-inset-top, 0px)) + 72px);
 		}
 
