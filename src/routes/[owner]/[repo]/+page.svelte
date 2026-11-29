@@ -26,6 +26,7 @@
 		writeRepoCache,
 		writeSnapshot
 	} from '#lib/github';
+	import { recents } from '#lib/github/recents.svelte.ts';
 	import { clearRepoCache } from '#lib/github/storage.ts';
 	import Icon from '#lib/ui/Icon.svelte';
 	import type {
@@ -241,6 +242,7 @@
 			}
 			if (discardSignedOutResult(auth)) return;
 			data = result;
+			recents.record(owner, repo, result.scope);
 			remember(result, auth);
 			await rebuild();
 		} catch (err) {
