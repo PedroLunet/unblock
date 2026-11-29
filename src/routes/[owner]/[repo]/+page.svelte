@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import { page } from '$app/state';
 	import type { Edge } from '@xyflow/svelte';
 	import { SvelteFlowProvider } from '@xyflow/svelte';
@@ -54,9 +54,9 @@
 	let progress = $state('Loading repository…');
 	let error = $state<LoadError | null>(null);
 	let refreshNotice = $state<RefreshOutcome | null>(null);
-	let milestone = $state('all');
-	let iteration = $state('all');
-	let assignee = $state('all');
+	let milestones = $state<string[]>([]);
+	let iterations = $state<string[]>([]);
+	let assignees = $state<string[]>([]);
 	let hasOpenPR = $state(false);
 	let nodes = $state.raw<BoardNode[]>([]);
 	let edges = $state.raw<Edge[]>([]);
@@ -65,16 +65,50 @@
 	let drawerIssue = $state<IssueRecord | null>(null);
 	let drawerOpen = $state(false);
 	let layoutRevision = $state(0);
-	let canvas = $state<{ fitView: () => void } | null>(null);
+	let canvas = $state<{ fitView: () => void; focusIssue: (issueNumber: number) => void } | null>(
+		null
+	);
 
 	let options = $derived(
 		data ? filterOptions(data) : { milestones: [], assignees: [], iterations: [] }
 	);
+	let issueIndex = $derived(
+		data
+			? data.issues.map((issue) => ({
+					number: issue.number,
+					title: issue.title,
+					state: issue.state
+				}))
+			: []
+	);
 	let projectIterations = $derived(data?.meta.projectIterations ?? 'no-access');
 	let authNext = $derived(page.url.pathname + page.url.search);
+	let filtersActive = $derived(
+		milestones.length > 0 || iterations.length > 0 || assignees.length > 0 || hasOpenPR
+	);
 
 	let requestId = 0;
 	let rebuildId = 0;
+	let filterTimer: ReturnType<typeof setTimeout> | null = null;
+
+	// Checkbox lists can change several times in a row. Coalesce them so ELK
+	// lays the board out once after the last toggle instead of once per click.
+	function scheduleRebuild(): void {
+		if (filterTimer !== null) clearTimeout(filterTimer);
+		filterTimer = setTimeout(() => {
+			filterTimer = null;
+			void rebuild();
+		}, 140);
+	}
+
+	function cancelScheduledRebuild(): void {
+		if (filterTimer !== null) {
+			clearTimeout(filterTimer);
+			filterTimer = null;
+		}
+	}
+
+	onDestroy(cancelScheduledRebuild);
 
 	$effect(() => {
 		const targetScope = scope;
@@ -134,6 +168,7 @@
 	async function load(targetScope: FetchScope): Promise<void> {
 		const id = ++requestId;
 		rebuildId += 1;
+		cancelScheduledRebuild();
 		loading = true;
 		refreshing = false;
 		progress = 'Loading repository…';
@@ -175,6 +210,7 @@
 		const targetScope = scope;
 		const previousData = data;
 		const id = ++requestId;
+		cancelScheduledRebuild();
 		refreshing = true;
 		progress = 'Checking GitHub for updates…';
 		error = null;
@@ -240,7 +276,7 @@
 	async function rebuild(): Promise<void> {
 		if (!data) return;
 		const id = ++rebuildId;
-		const model = await buildBoard(data, { milestone, assignee, iteration, hasOpenPR });
+		const model = await buildBoard(data, { milestones, assignees, iterations, hasOpenPR });
 		if (id !== rebuildId) return;
 		nodes = model.nodes;
 		edges = model.edges;
@@ -281,6 +317,11 @@
 		drawerOpen = true;
 	}
 
+	function selectFromSearch(issueNumber: number): void {
+		handleIssueClick(issueNumber);
+		canvas?.focusIssue(issueNumber);
+	}
+
 	function closeDrawer(): void {
 		drawerOpen = false;
 		selectedNumber = null;
@@ -315,7 +356,9 @@
 
 		const next: RepoData = { ...data, issues, referencedIssues: referenced };
 		data = next;
-		drawerIssue = merged;
+		// A slow save for the issue that was open a moment ago must not pull the
+		// drawer back after the user has selected another card.
+		if (drawerIssue?.number === merged.number) drawerIssue = merged;
 		const auth = currentAuth();
 		const key = cacheKeyFor(next, auth);
 		writeSnapshot(key, buildSnapshot(next));
@@ -341,44 +384,67 @@
 		scope = value;
 	}
 
-	function changeMilestone(value: string): void {
-		milestone = value;
-		void rebuild();
+	function changeMilestones(value: string[]): void {
+		milestones = value;
+		scheduleRebuild();
 	}
 
-	function changeIteration(value: string): void {
-		iteration = value;
-		void rebuild();
+	function changeIterations(value: string[]): void {
+		iterations = value;
+		scheduleRebuild();
 	}
 
-	function changeAssignee(value: string): void {
-		assignee = value;
-		void rebuild();
+	function changeAssignees(value: string[]): void {
+		assignees = value;
+		scheduleRebuild();
 	}
 
 	function changeHasOpenPR(value: boolean): void {
 		hasOpenPR = value;
-		void rebuild();
+		scheduleRebuild();
+	}
+
+	function clearFilters(): void {
+		milestones = [];
+		iterations = [];
+		assignees = [];
+		hasOpenPR = false;
+		scheduleRebuild();
 	}
 </script>
 
-<div class="h-dvh overflow-hidden bg-canvas">
+<svelte:head>
+	<title>{owner}/{repo} · unblock</title>
+	<meta name="theme-color" content="#0b0b0b" />
+	<meta
+		name="description"
+		content={`Issue dependency board for ${owner}/${repo}: blocking relationships, linked pull requests and issue detail.`}
+	/>
+</svelte:head>
+
+<a class="skip-link" href="#board-canvas">Skip to the board</a>
+
+<div class="board-shell">
+	<h1 class="sr-only">{owner}/{repo} issue dependency board</h1>
+
 	<BoardNav
 		{owner}
 		{repo}
 		{scope}
 		onscopechange={changeScope}
-		{milestone}
-		onmilestonechange={changeMilestone}
-		{iteration}
-		oniterationchange={changeIteration}
-		{assignee}
-		onassigneechange={changeAssignee}
+		{milestones}
+		onmilestoneschange={changeMilestones}
+		{iterations}
+		oniterationschange={changeIterations}
+		{assignees}
+		onassigneeschange={changeAssignees}
 		{hasOpenPR}
 		onhasprchange={changeHasOpenPR}
 		{options}
 		{projectIterations}
 		{counts}
+		{issueIndex}
+		onissueselect={selectFromSearch}
 		warnings={data?.meta.warnings ?? []}
 		{loading}
 		{refreshing}
@@ -389,7 +455,7 @@
 		onsignout={handleSignOut}
 	/>
 
-	<div class="relative h-full">
+	<main id="board-canvas" class="relative h-full" tabindex="-1" aria-label="Issue board">
 		{#key layoutRevision}
 			<SvelteFlowProvider>
 				<BoardCanvas
@@ -404,37 +470,64 @@
 		{/key}
 
 		{#if loading}
-			<div
-				class="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-canvas/70 px-6 text-center text-xs text-muted backdrop-blur-sm"
-				role="status"
-				aria-busy="true"
-			>
-				<Issue size={40} color="var(--color-brand-strong)" />
-				<p class="max-w-sm leading-relaxed">{progress || 'Loading…'}</p>
+			<div class="board-loading" role="status" aria-busy="true" aria-live="polite">
+				<span class="board-loading-mark">
+					<Issue size={20} color="var(--color-muted)" />
+				</span>
+				<div class="board-loading-copy">
+					<p class="board-loading-title">Loading repository</p>
+					<p class="board-loading-step">{progress || 'Fetching issues from GitHub…'}</p>
+				</div>
 			</div>
 		{/if}
 
 		{#if error}
-			<div
-				class="board-alert absolute top-4 right-4 left-[84px] rounded-xl border border-alert/25 bg-paper p-3 text-sm text-[#a9272a] shadow-sm"
-				role="alert"
-			>
-				<p>{error.message}</p>
-				<div class="mt-2 flex items-center gap-2">
-					<button
-						type="button"
-						class="rounded-md border border-alert/25 px-2 py-1 text-xs text-[#a9272a] hover:bg-[#fff2f1]"
-						onclick={retry}
-					>
-						Retry
-					</button>
+			<div class="board-error" role="alert">
+				<p class="board-error-title">
+					{error.retry === 'refresh' ? 'Could not refresh the board' : 'Could not load the board'}
+				</p>
+				<p class="board-error-copy">{error.message}</p>
+				<div class="board-error-actions">
+					<button type="button" class="board-action is-danger" onclick={retry}>Retry</button>
 					{#if error.retry === 'refresh'}
+						<button type="button" class="board-action" onclick={() => (error = null)}>
+							Dismiss
+						</button>
+					{/if}
+				</div>
+			</div>
+		{/if}
+
+		{#if !loading && !error && counts && counts.issues === 0}
+			<div class="board-empty">
+				<div class="board-empty-card">
+					<p class="board-empty-title">
+						{filtersActive ? 'No issues match this view.' : 'No issues in this repository.'}
+					</p>
+					<p class="board-empty-copy">
+						{#if filtersActive}
+							The current filters hide every issue on the board.
+						{:else if scope === 'open'}
+							This repository has no open issues. It may still have closed ones.
+						{:else}
+							GitHub returned no issues for this repository.
+						{/if}
+					</p>
+					{#if filtersActive}
+						<button type="button" class="board-action is-primary" onclick={clearFilters}>
+							Clear filters
+						</button>
+					{:else if scope === 'open'}
 						<button
 							type="button"
-							class="rounded-md border border-warm px-2 py-1 text-xs text-muted hover:bg-canvas"
-							onclick={() => (error = null)}
+							class="board-action is-primary"
+							onclick={() => changeScope('all')}
 						>
-							Dismiss
+							Show all issues
+						</button>
+					{:else}
+						<button type="button" class="board-action is-primary" onclick={() => void refresh()}>
+							Refresh board
 						</button>
 					{/if}
 				</div>
@@ -450,25 +543,8 @@
 				note={refreshNotice?.note ?? null}
 				ondismiss={() => (refreshNotice = null)}
 			/>
-
-			{#if !refreshing && !loading && counts && counts.issues === 0}
-				<div
-					class="rounded-full border border-warm bg-paper px-3 py-2 text-xs text-muted shadow-sm"
-				>
-					No issues match the current filters.
-				</div>
-			{/if}
 		</div>
-
-		{#if !loading && !error && counts && counts.edges === 0}
-			<div
-				class="board-hint-top absolute top-4 left-1/2 max-w-md -translate-x-1/2 rounded-lg border border-warm bg-paper/95 px-3 py-2 text-center text-xs text-muted shadow-sm"
-			>
-				No native blocking relationships in this view. Dependencies come from GitHub's issue
-				Relationships attribute only.
-			</div>
-		{/if}
-	</div>
+	</main>
 
 	<IssueDrawer
 		issue={drawerIssue}
@@ -483,6 +559,19 @@
 </div>
 
 <style>
+	.board-shell {
+		height: 100dvh;
+		overflow: hidden;
+		background: var(--color-canvas);
+	}
+
+	/* The rail is a real column, not an overlay. */
+	@media (min-width: 768px) and (min-height: 541px) {
+		.board-shell {
+			padding-left: var(--rail-width);
+		}
+	}
+
 	.board-notice-stack {
 		position: absolute;
 		bottom: max(1.25rem, calc(env(safe-area-inset-bottom, 0px) + 0.75rem));
@@ -499,5 +588,203 @@
 
 	.board-notice-stack > :global(*) {
 		pointer-events: auto;
+	}
+
+	.board-loading {
+		position: absolute;
+		inset: 0;
+		z-index: 20;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 14px;
+		padding: 24px;
+		background: color-mix(in oklab, var(--color-canvas) 78%, transparent);
+		-webkit-backdrop-filter: blur(3px);
+		backdrop-filter: blur(3px);
+	}
+
+	.board-loading-mark {
+		display: grid;
+		place-items: center;
+		color: var(--color-muted);
+	}
+
+	.board-loading-copy {
+		text-align: center;
+	}
+
+	.board-loading-title {
+		margin: 0;
+		color: var(--color-ink);
+		font-size: 13px;
+		font-weight: 600;
+		line-height: 1.3;
+	}
+
+	.board-loading-step {
+		max-width: 34ch;
+		margin: 3px 0 0;
+		color: var(--color-muted);
+		font-size: 12px;
+		line-height: 1.45;
+	}
+
+	.board-error {
+		position: absolute;
+		top: max(1rem, calc(env(safe-area-inset-top, 0px) + 0.5rem));
+		left: 50%;
+		z-index: 40;
+		width: min(400px, calc(100vw - 2rem));
+		padding: 12px 14px;
+		border: 1px solid color-mix(in oklab, var(--color-alert) 20%, var(--color-line));
+		border-radius: 10px;
+		background: var(--color-paper);
+		box-shadow: 0 1px 2px rgb(29 29 29 / 0.04);
+		transform: translateX(-50%);
+	}
+
+	.board-error-title {
+		margin: 0;
+		color: #a9272a;
+		font-size: 13px;
+		font-weight: 600;
+		line-height: 1.35;
+	}
+
+	.board-error-copy {
+		margin: 4px 0 0;
+		color: var(--color-muted);
+		font-size: 12px;
+		line-height: 1.45;
+	}
+
+	.board-error-actions {
+		display: flex;
+		gap: 8px;
+		margin-top: 12px;
+	}
+
+	.board-action {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		height: 32px;
+		padding: 0 12px;
+		border: 1px solid var(--color-warm);
+		border-radius: 8px;
+		background: var(--color-paper);
+		color: var(--color-ink);
+		font-family: inherit;
+		font-size: 12px;
+		font-weight: 500;
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			transform 100ms ease;
+	}
+
+	.board-action:hover {
+		background: var(--color-chip);
+	}
+
+	.board-action:active {
+		transform: scale(0.98);
+	}
+
+	.board-action:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.board-action.is-primary {
+		border-color: var(--color-brand-strong);
+		background: var(--color-brand-strong);
+		color: var(--color-paper);
+	}
+
+	.board-action.is-primary:hover {
+		background: var(--color-brand-deep);
+	}
+
+	.board-action.is-danger {
+		border-color: color-mix(in oklab, var(--color-alert) 28%, var(--color-warm));
+		color: #a9272a;
+	}
+
+	.board-action.is-danger:hover {
+		background: #fff2f1;
+	}
+
+	.board-empty {
+		position: absolute;
+		inset: 0;
+		z-index: 22;
+		display: grid;
+		padding: 24px;
+		place-items: center;
+		pointer-events: none;
+	}
+
+	.board-empty-card {
+		width: min(360px, 100%);
+		padding: 22px;
+		border: 1px solid var(--color-line);
+		border-radius: 12px;
+		background: var(--color-paper);
+		box-shadow: 0 1px 2px rgb(29 29 29 / 0.04);
+		text-align: center;
+		pointer-events: auto;
+	}
+
+	.board-empty-title {
+		margin: 0;
+		color: var(--color-ink);
+		font-size: 16px;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+		line-height: 1.3;
+	}
+
+	.board-empty-copy {
+		margin: 6px 0 16px;
+		color: var(--color-muted);
+		font-size: 12px;
+		line-height: 1.5;
+	}
+
+	@media (max-width: 767px), (max-height: 540px) {
+		.board-error {
+			top: calc(max(12px, env(safe-area-inset-top, 0px)) + 72px);
+		}
+
+		.board-empty {
+			padding: 16px;
+		}
+
+		.board-empty-card {
+			padding: 20px;
+		}
+
+		.board-action {
+			height: 44px;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.board-action {
+			height: 44px;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.board-action {
+			transition: none;
+		}
+
+		.board-action:active {
+			transform: none;
+		}
 	}
 </style>

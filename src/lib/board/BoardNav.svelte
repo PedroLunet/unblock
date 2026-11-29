@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { tick } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
@@ -20,9 +20,9 @@
 		owner: string;
 		repo: string;
 		scope: FetchScope;
-		milestone: string;
-		iteration: string;
-		assignee: string;
+		milestones: string[];
+		iterations: string[];
+		assignees: string[];
 		hasOpenPR: boolean;
 		options: FilterOptions;
 		projectIterations: ProjectIterations;
@@ -34,21 +34,24 @@
 		updatedAt: string | null;
 		authNext: string;
 		onscopechange: (scope: FetchScope) => void;
-		onmilestonechange: (value: string) => void;
-		oniterationchange: (value: string) => void;
-		onassigneechange: (value: string) => void;
+		onmilestoneschange: (value: string[]) => void;
+		oniterationschange: (value: string[]) => void;
+		onassigneeschange: (value: string[]) => void;
 		onhasprchange: (value: boolean) => void;
 		onrefresh: () => void;
 		onsignout: () => void | Promise<void>;
+		/** In-scope issues for quick search. */
+		issueIndex?: { number: number; title: string; state: 'open' | 'closed' }[];
+		onissueselect?: (issueNumber: number) => void;
 	}
 
 	let {
 		owner,
 		repo,
 		scope,
-		milestone,
-		iteration,
-		assignee,
+		milestones,
+		iterations,
+		assignees,
 		hasOpenPR,
 		options,
 		projectIterations,
@@ -60,18 +63,18 @@
 		updatedAt,
 		authNext,
 		onscopechange,
-		onmilestonechange,
-		oniterationchange,
-		onassigneechange,
+		onmilestoneschange,
+		oniterationschange,
+		onassigneeschange,
 		onhasprchange,
 		onrefresh,
-		onsignout
+		onsignout,
+		issueIndex = [],
+		onissueselect
 	}: Props = $props();
 
-	const EXPANDED_KEY = 'unblock:rail-expanded';
 	const MENU_GAP = 10;
 	const VIEWPORT_PAD = 12;
-	const TIP_DELAY = 320;
 	const FOCUSABLE =
 		'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 	const motion = new MediaQuery('(prefers-reduced-motion: reduce)', false);
@@ -80,59 +83,32 @@
 	const updatedDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 	let isMobile = $derived(compact.current);
 
-	let expanded = $state(false);
+	let panelOpen = $state(false);
 	let menu = $state<MenuId | null>(null);
 	let shownMenu = $state<MenuId | null>(null);
 	let menuTrigger = $state<HTMLElement | null>(null);
 	let menuEl = $state<HTMLElement | null>(null);
 	let menuStyle = $state('left:-9999px;top:-9999px;');
 	let railEl = $state<HTMLElement | null>(null);
-	let controlsEl = $state<HTMLButtonElement | null>(null);
-	let tipsWarm = $state(false);
-	let tipsTimer: number | null = null;
-
-	onMount(() => {
-		try {
-			expanded = !compact.current && localStorage.getItem(EXPANDED_KEY) === '1';
-		} catch {
-			expanded = false;
-		}
-	});
-
-	onDestroy(() => {
-		if (tipsTimer !== null) window.clearTimeout(tipsTimer);
-	});
-
-	/** After the first tooltip has had time to open, show its neighbours at once. */
-	function warmTips(event: PointerEvent): void {
-		if (tipsTimer !== null || event.pointerType === 'touch') return;
-		tipsTimer = window.setTimeout(() => {
-			tipsWarm = true;
-			tipsTimer = null;
-		}, TIP_DELAY);
-	}
-
-	function coolTips(): void {
-		if (tipsTimer !== null) {
-			window.clearTimeout(tipsTimer);
-			tipsTimer = null;
-		}
-		tipsWarm = false;
-	}
+	let panelToggleEl = $state<HTMLButtonElement | null>(null);
 
 	let wasMobile = false;
 	$effect(() => {
-		if (isMobile && !wasMobile) expanded = false;
+		if (isMobile && !wasMobile) panelOpen = false;
 		wasMobile = isMobile;
 	});
 
-	function labelFor(
-		value: string,
+	function selectionSummary(
+		values: string[],
 		list: { value: string; label: string }[],
-		allLabel: string
+		allLabel: string,
+		plural: string
 	): string {
-		if (value === 'all') return allLabel;
-		return list.find((option) => option.value === value)?.label ?? value;
+		if (values.length === 0) return allLabel;
+		if (values.length === 1) {
+			return list.find((option) => option.value === values[0])?.label ?? values[0];
+		}
+		return `${values.length} ${plural}`;
 	}
 
 	function formatUpdated(iso: string): string {
@@ -145,23 +121,17 @@
 	}
 
 	let scopeValue = $derived(scope === 'open' ? 'Open only' : 'All issues');
-	let milestoneValue = $derived(labelFor(milestone, options.milestones, 'All milestones'));
-	let iterationValue = $derived.by(() => {
-		if (iteration === 'all') return 'All iterations';
-		return (
-			options.iterations.find((option) => option.value === iteration)?.label ?? 'Unknown iteration'
-		);
-	});
-	let assigneeValue = $derived(labelFor(assignee, options.assignees, 'All assignees'));
+	let milestoneValue = $derived(
+		selectionSummary(milestones, options.milestones, 'All milestones', 'milestones')
+	);
+	let iterationValue = $derived(
+		selectionSummary(iterations, options.iterations, 'All iterations', 'iterations')
+	);
+	let assigneeValue = $derived(
+		selectionSummary(assignees, options.assignees, 'All assignees', 'assignees')
+	);
 	let hasIterationOptions = $derived(
 		options.iterations.some((option) => option.value !== NO_ITERATION)
-	);
-	let statsValue = $derived(
-		loading
-			? progress || 'Loading repository…'
-			: counts
-				? `${counts.issues} issues${warnings.length > 0 ? ` · ${warnings.length} notes` : ''}`
-				: 'No data yet'
 	);
 	let accountValue = $derived(
 		session.user
@@ -169,16 +139,16 @@
 			: session.loading
 				? 'Checking session…'
 				: session.configured
-					? 'Sign in with GitHub'
+					? 'Sign in'
 					: 'Sign-in unavailable'
 	);
 	let refreshValue = $derived.by(() => {
-		if (loading) return 'Waiting for board';
-		if (refreshing) return progress || 'Checking GitHub…';
-		if (updatedAt) return `Updated ${formatUpdated(updatedAt)}`;
-		return 'Fetch from GitHub';
+		if (loading) return 'Waiting';
+		if (refreshing) return 'Checking…';
+		if (updatedAt) return formatUpdated(updatedAt);
+		return 'Fetch';
 	});
-	let refreshTip = $derived.by(() => {
+	let refreshLabel = $derived.by(() => {
 		if (loading) return 'Refresh will be available once the board has loaded';
 		if (refreshing) return progress || 'Checking GitHub for updates…';
 		return `Refresh data from GitHub${
@@ -187,29 +157,96 @@
 	});
 	let filtersActive = $derived(
 		scope !== 'open' ||
-			milestone !== 'all' ||
-			iteration !== 'all' ||
-			assignee !== 'all' ||
+			milestones.length > 0 ||
+			iterations.length > 0 ||
+			assignees.length > 0 ||
 			hasOpenPR
 	);
+	let notesValue = $derived(
+		warnings.length > 0
+			? `${warnings.length} data ${warnings.length === 1 ? 'note' : 'notes'}`
+			: 'Data notes'
+	);
+
+	let searchQuery = $state('');
+	let searchOpen = $state(false);
+	let searchEl = $state<HTMLElement | null>(null);
+	let searchMatches = $derived.by(() => {
+		const query = searchQuery.trim().toLowerCase();
+		if (!query) return [];
+		const numeric = /^#?\d+$/.test(query) ? Number(query.replace(/^#/, '')) : null;
+		const scored = issueIndex
+			.map((issue) => {
+				const title = issue.title.toLowerCase();
+				let score = 99;
+				if (numeric !== null && issue.number === numeric) score = 0;
+				else if (numeric !== null && String(issue.number).startsWith(query.replace(/^#/, '')))
+					score = 1;
+				else if (title.startsWith(query)) score = 2;
+				else if (title.includes(query)) score = 3;
+				else if (numeric !== null && String(issue.number).includes(String(numeric))) score = 4;
+				return { issue, score };
+			})
+			.filter((entry) => entry.score < 99)
+			.sort((a, b) => a.score - b.score)
+			.slice(0, 6);
+		return scored.map((entry) => entry.issue);
+	});
+
+	function chooseSearchIssue(issue: { number: number; title: string }): void {
+		searchQuery = '';
+		searchOpen = false;
+		closeMenu(false);
+		if (isMobile) panelOpen = false;
+		onissueselect?.(issue.number);
+	}
+
+	function handleSearchKeydown(event: KeyboardEvent): void {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			searchQuery = '';
+			searchOpen = false;
+			return;
+		}
+		if (event.key === 'Enter' && searchMatches.length > 0) {
+			event.preventDefault();
+			chooseSearchIssue(searchMatches[0]);
+		}
+	}
 	let menuTitle = $derived.by(() => {
 		switch (shownMenu) {
 			case 'scope':
 				return 'Scope';
 			case 'milestone':
-				return 'Milestone';
+				return 'Milestones';
 			case 'iteration':
-				return 'Iteration';
+				return 'Iterations';
 			case 'assignee':
-				return 'Assignee';
+				return 'Assignees';
 			case 'stats':
-				return 'Board data';
+				return 'Data notes';
 			case 'account':
 				return 'GitHub account';
 			default:
 				return 'Menu';
 		}
 	});
+	let menuSelectionCount = $derived.by(() => {
+		switch (shownMenu) {
+			case 'milestone':
+				return milestones.length;
+			case 'iteration':
+				return iterations.length;
+			case 'assignee':
+				return assignees.length;
+			default:
+				return 0;
+		}
+	});
+	let isMultiFilterMenu = $derived(
+		shownMenu === 'milestone' || shownMenu === 'iteration' || shownMenu === 'assignee'
+	);
 
 	interface PopParams {
 		mobile: boolean;
@@ -217,54 +254,48 @@
 
 	function popIn(node: Element, params: PopParams): TransitionConfig {
 		return {
-			duration: motion.current ? 0 : params.mobile ? 240 : 160,
+			duration: motion.current ? 0 : params.mobile ? 220 : 150,
 			easing: cubicOut,
 			css: (t) =>
 				params.mobile
-					? `opacity:${t};transform:translateY(${14 * (1 - t)}px)`
-					: `opacity:${t};transform:scale(${0.96 + 0.04 * t})`
+					? `opacity:${t};transform:translateY(${12 * (1 - t)}px)`
+					: `opacity:${t};transform:scale(${0.97 + 0.03 * t})`
 		};
 	}
 
 	function popOut(node: Element, params: PopParams): TransitionConfig {
 		return {
-			duration: motion.current ? 0 : params.mobile ? 170 : 110,
+			duration: motion.current ? 0 : params.mobile ? 160 : 110,
 			easing: cubicOut,
 			css: (t) =>
 				params.mobile
-					? `opacity:${t};transform:translateY(${10 * (1 - t)}px)`
-					: `opacity:${t};transform:scale(${0.98 + 0.02 * t})`
+					? `opacity:${t};transform:translateY(${8 * (1 - t)}px)`
+					: `opacity:${t};transform:scale(${0.985 + 0.015 * t})`
 		};
 	}
 
-	function toggleExpanded(): void {
+	function togglePanel(): void {
 		closeMenu(false);
-		const next = !expanded;
-		expanded = next;
-		if (!isMobile) {
-			try {
-				localStorage.setItem(EXPANDED_KEY, next ? '1' : '0');
-			} catch {
-				// Ignore storage failures (private mode, quota).
-			}
-			return;
-		}
+		const next = !panelOpen;
+		panelOpen = next;
 		if (next) focusPanelStart();
 	}
 
-	/**
-	 * The mobile panel is a modal disclosure and its controls sit before the
-	 * toggle in the DOM. Move focus into it, or the next Tab leaves the nav
-	 * instead of reaching the controls that just appeared.
-	 */
 	function focusPanelStart(): void {
 		void tick().then(() => {
-			if (!expanded || !isMobile) return;
+			if (!panelOpen || !isMobile) return;
 			const first = railEl?.querySelector<HTMLElement>(
 				'.rail-sections-inner .rail-item:not([disabled])'
 			);
 			first?.focus({ preventScroll: true });
 		});
+	}
+
+	function closePanel(restoreFocus = false): void {
+		if (!panelOpen) return;
+		panelOpen = false;
+		closeMenu(false);
+		if (restoreFocus) panelToggleEl?.focus({ preventScroll: true });
 	}
 
 	function toggleMenu(id: MenuId, trigger: HTMLElement): void {
@@ -273,6 +304,7 @@
 			return;
 		}
 
+		searchOpen = false;
 		if (menu === null) {
 			menuEl = null;
 			menuStyle = 'left:-9999px;top:-9999px;';
@@ -295,19 +327,34 @@
 		closeMenu();
 	}
 
-	function chooseMilestone(value: string): void {
-		onmilestonechange(value);
-		closeMenu();
+	function toggleValue(values: string[], value: string): string[] {
+		return values.includes(value) ? values.filter((entry) => entry !== value) : [...values, value];
 	}
 
-	function chooseIteration(value: string): void {
-		oniterationchange(value);
-		closeMenu();
+	function toggleMilestone(value: string): void {
+		onmilestoneschange(toggleValue(milestones, value));
 	}
 
-	function chooseAssignee(value: string): void {
-		onassigneechange(value);
-		closeMenu();
+	function toggleIteration(value: string): void {
+		oniterationschange(toggleValue(iterations, value));
+	}
+
+	function toggleAssignee(value: string): void {
+		onassigneeschange(toggleValue(assignees, value));
+	}
+
+	function clearCurrentFilter(): void {
+		switch (shownMenu) {
+			case 'milestone':
+				onmilestoneschange([]);
+				break;
+			case 'iteration':
+				oniterationschange([]);
+				break;
+			case 'assignee':
+				onassigneeschange([]);
+				break;
+		}
 	}
 
 	function handleSignedOut(): void {
@@ -334,8 +381,6 @@
 			Math.min(centeredTop, viewportHeight - height - VIEWPORT_PAD)
 		);
 
-		// Keep the scale origin on the trigger even when the window edge clamps
-		// the menu away from it, so the popover still grows out of its control.
 		const originY = Math.max(
 			8,
 			Math.min(triggerRect.top + triggerRect.height / 2 - top, height - 8)
@@ -346,19 +391,27 @@
 	}
 
 	function handlePointerDown(event: PointerEvent): void {
-		if (menu === null) return;
 		const target = event.target;
 		if (!(target instanceof Node)) return;
+		if (menu === null) {
+			if (searchOpen && searchEl && !searchEl.contains(target)) searchOpen = false;
+			return;
+		}
 		if (railEl?.contains(target) || menuEl?.contains(target)) return;
 		closeMenu(false);
 	}
 
 	function handleKeydown(event: KeyboardEvent): void {
 		if (menu === null) {
-			if (isMobile && expanded && event.key === 'Escape') {
+			if (event.key === 'Escape' && searchOpen) {
 				event.preventDefault();
-				expanded = false;
-				controlsEl?.focus({ preventScroll: true });
+				searchQuery = '';
+				searchOpen = false;
+				return;
+			}
+			if (isMobile && panelOpen && event.key === 'Escape') {
+				event.preventDefault();
+				closePanel(true);
 			}
 			return;
 		}
@@ -427,9 +480,6 @@
 		});
 	});
 
-	// Menus can grow after opening (session and iteration data arrive
-	// asynchronously). Re-anchor on resize so a clamped menu cannot slide past
-	// the bottom edge of the window.
 	$effect(() => {
 		const el = menuEl;
 		if (!el || isMobile) return;
@@ -443,63 +493,128 @@
 <nav
 	bind:this={railEl}
 	class="rail"
-	class:is-expanded={expanded}
+	class:is-panel-open={panelOpen}
 	class:has-menu={menu !== null}
-	class:tips-warm={tipsWarm}
-	data-expanded={expanded}
 	aria-label="Board controls"
-	onpointerenter={warmTips}
-	onpointerleave={coolTips}
 >
 	<div class="rail-main">
 		<div class="rail-head">
-			<a
-				class="rail-item rail-brand"
-				href={resolve('/')}
-				aria-label="unblock home"
-				data-tip="Back to unblock"
-			>
+			<a class="rail-brand" href={resolve('/')} aria-label="unblock home">
 				<span class="brand-mark" aria-hidden="true">
-					<img src={mark} alt="" width="24" height="24" draggable="false" />
-					{#if loading}
-						<span class="brand-loading">
-							<Issue size={12} />
-						</span>
-					{/if}
+					<img src={mark} alt="" width="19" height="19" draggable="false" />
 				</span>
-				<span class="rail-copy" aria-hidden={!expanded}>
-					<span class="brand-title">unblock</span>
-					<span class="brand-sub" title={loading ? progress : undefined}>
-						{loading ? progress || 'Loading repository…' : 'dependency board'}
-					</span>
-				</span>
+				<span class="brand-title">unblock</span>
 			</a>
 
 			<a
-				class="rail-item"
+				class="rail-repo"
 				href={`https://github.com/${owner}/${repo}`}
 				target="_blank"
 				rel="external noreferrer"
 				aria-label={`Open ${owner}/${repo} on GitHub`}
-				data-tip={`${owner}/${repo} on GitHub`}
 			>
-				<span class="rail-icon">
-					<Icon name="github" size={17} />
-				</span>
-				<span class="rail-copy" aria-hidden={!expanded}>
-					<span class="rail-label">Repository</span>
-					<span class="rail-value">{owner}/{repo}</span>
-				</span>
-				<span class="rail-trailing"><Icon name="external" size={13} /></span>
+				<span class="rail-icon"><Icon name="github" size={15} /></span>
+				<span class="repo-name">{owner}/{repo}</span>
+				<span class="rail-trailing"><Icon name="external" size={12} /></span>
 			</a>
 		</div>
 
-		<div class="rail-sections" id="board-controls-panel" inert={isMobile && !expanded}>
+		<div class="rail-sections" id="board-controls-panel" inert={isMobile && !panelOpen}>
 			<div class="rail-sections-inner">
-				<div class="rail-group">
-					<div class="rail-rule">
-						<span class="rail-section" aria-hidden={!expanded}>Filters</span>
+				<div class="rail-overview" role="region" aria-label="Board summary">
+					<dl class="overview-grid">
+						<div class="overview-stat">
+							<dt>Issues</dt>
+							<dd>{counts?.issues ?? '—'}</dd>
+						</div>
+						<div class="overview-stat">
+							<dt>Dependencies</dt>
+							<dd>{counts?.edges ?? '—'}</dd>
+						</div>
+						<div class="overview-stat">
+							<dt>Chains</dt>
+							<dd>{counts?.chains ?? '—'}</dd>
+						</div>
+						<div class="overview-stat">
+							<dt>Independent</dt>
+							<dd>{counts?.independent ?? '—'}</dd>
+						</div>
+					</dl>
+					<button
+						type="button"
+						class="overview-notes"
+						class:is-warning={warnings.length > 0}
+						aria-haspopup="dialog"
+						aria-expanded={menu === 'stats'}
+						onclick={(event) => toggleMenu('stats', event.currentTarget)}
+					>
+						<Icon name={warnings.length > 0 ? 'alert' : 'info'} size={12} />
+						{notesValue}
+						<Icon name="chevron-right" size={12} />
+					</button>
+				</div>
+
+				<div class="rail-search" bind:this={searchEl} role="search">
+					<div class="rail-search-field">
+						<span class="rail-search-icon" aria-hidden="true">
+							<Icon name="search" size={13} />
+						</span>
+						<input
+							type="search"
+							class="rail-search-input"
+							placeholder="Find an issue…"
+							aria-label="Find an issue by number or title"
+							aria-controls="rail-search-results"
+							autocomplete="off"
+							autocapitalize="none"
+							autocorrect="off"
+							spellcheck="false"
+							bind:value={searchQuery}
+							onfocus={() => (searchOpen = true)}
+							oninput={() => (searchOpen = true)}
+							onkeydown={handleSearchKeydown}
+						/>
+						{#if searchQuery}
+							<button
+								type="button"
+								class="rail-search-clear"
+								aria-label="Clear search"
+								onclick={() => {
+									searchQuery = '';
+									searchOpen = false;
+								}}
+							>
+								<Icon name="x" size={12} />
+							</button>
+						{/if}
 					</div>
+					{#if searchOpen && searchQuery.trim() !== ''}
+						<div id="rail-search-results" class="rail-search-results" aria-live="polite">
+							{#if searchMatches.length > 0}
+								{#each searchMatches as issue (issue.number)}
+									<button
+										type="button"
+										class="rail-search-result"
+										title={issue.title}
+										onpointerdown={(event) => event.preventDefault()}
+										onclick={() => chooseSearchIssue(issue)}
+									>
+										<span class="rail-search-number">#{issue.number}</span>
+										<span class="rail-search-title">{issue.title}</span>
+										{#if issue.state === 'closed'}
+											<span class="rail-search-state">closed</span>
+										{/if}
+									</button>
+								{/each}
+							{:else}
+								<p class="rail-search-empty">No matching issues in this view.</p>
+							{/if}
+						</div>
+					{/if}
+				</div>
+
+				<div class="rail-group">
+					<h2 class="rail-section">Filters</h2>
 
 					<button
 						type="button"
@@ -508,18 +623,15 @@
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'scope'}
 						aria-label={`Issues shown: ${scopeValue}. Change scope`}
-						data-tip={`Scope · ${scopeValue}`}
 						onclick={(event) => toggleMenu('scope', event.currentTarget)}
 					>
 						<span class="rail-icon">
 							<Icon name="circle-dot" />
 							<span class="rail-dot" class:is-on={scope === 'all'}></span>
 						</span>
-						<span class="rail-copy" aria-hidden={!expanded}>
-							<span class="rail-label">Scope</span>
-							<span class="rail-value">{scopeValue}</span>
-						</span>
-						<span class="rail-trailing"><Icon name="chevron-right" size={14} /></span>
+						<span class="rail-label">Scope</span>
+						<span class="rail-value">{scopeValue}</span>
+						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
 					</button>
 
 					<button
@@ -529,18 +641,15 @@
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'milestone'}
 						aria-label={`Milestone: ${milestoneValue}. Change milestone filter`}
-						data-tip={`Milestone · ${milestoneValue}`}
 						onclick={(event) => toggleMenu('milestone', event.currentTarget)}
 					>
 						<span class="rail-icon">
 							<Icon name="flag" />
-							<span class="rail-dot" class:is-on={milestone !== 'all'}></span>
+							<span class="rail-dot" class:is-on={milestones.length > 0}></span>
 						</span>
-						<span class="rail-copy" aria-hidden={!expanded}>
-							<span class="rail-label">Milestone</span>
-							<span class="rail-value">{milestoneValue}</span>
-						</span>
-						<span class="rail-trailing"><Icon name="chevron-right" size={14} /></span>
+						<span class="rail-label">Milestone</span>
+						<span class="rail-value">{milestoneValue}</span>
+						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
 					</button>
 
 					<button
@@ -550,18 +659,15 @@
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'iteration'}
 						aria-label={`Iteration: ${iterationValue}. Change iteration filter`}
-						data-tip={`Iteration · ${iterationValue}`}
 						onclick={(event) => toggleMenu('iteration', event.currentTarget)}
 					>
 						<span class="rail-icon">
 							<Icon name="iteration" />
-							<span class="rail-dot" class:is-on={iteration !== 'all'}></span>
+							<span class="rail-dot" class:is-on={iterations.length > 0}></span>
 						</span>
-						<span class="rail-copy" aria-hidden={!expanded}>
-							<span class="rail-label">Iteration</span>
-							<span class="rail-value">{iterationValue}</span>
-						</span>
-						<span class="rail-trailing"><Icon name="chevron-right" size={14} /></span>
+						<span class="rail-label">Iteration</span>
+						<span class="rail-value">{iterationValue}</span>
+						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
 					</button>
 
 					<button
@@ -571,18 +677,15 @@
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'assignee'}
 						aria-label={`Assignee: ${assigneeValue}. Change assignee filter`}
-						data-tip={`Assignee · ${assigneeValue}`}
 						onclick={(event) => toggleMenu('assignee', event.currentTarget)}
 					>
 						<span class="rail-icon">
 							<Icon name="user" />
-							<span class="rail-dot" class:is-on={assignee !== 'all'}></span>
+							<span class="rail-dot" class:is-on={assignees.length > 0}></span>
 						</span>
-						<span class="rail-copy" aria-hidden={!expanded}>
-							<span class="rail-label">Assignee</span>
-							<span class="rail-value">{assigneeValue}</span>
-						</span>
-						<span class="rail-trailing"><Icon name="chevron-right" size={14} /></span>
+						<span class="rail-label">Assignee</span>
+						<span class="rail-value">{assigneeValue}</span>
+						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
 					</button>
 
 					<button
@@ -590,53 +693,39 @@
 						class="rail-item"
 						aria-pressed={hasOpenPR}
 						aria-label={`Only issues with open pull requests: ${hasOpenPR ? 'on' : 'off'}`}
-						data-tip={`Pull requests · ${hasOpenPR ? 'only open' : 'any state'}`}
 						onclick={() => onhasprchange(!hasOpenPR)}
 					>
 						<span class="rail-icon">
 							<Icon name="git-pull-request" />
 							<span class="rail-dot" class:is-on={hasOpenPR}></span>
 						</span>
-						<span class="rail-copy" aria-hidden={!expanded}>
-							<span class="rail-label">Pull requests</span>
-							<span class="rail-value">
-								{hasOpenPR ? 'Only open PRs' : 'Any state'}
-							</span>
-						</span>
+						<span class="rail-label">Pull requests</span>
+						<span class="rail-value">{hasOpenPR ? 'Only open' : 'Any'}</span>
 						<span class="rail-switch" class:is-on={hasOpenPR} aria-hidden="true">
 							<span></span>
 						</span>
 					</button>
 				</div>
 
-				<div class="rail-group">
-					<div class="rail-rule">
-						<span class="rail-section" aria-hidden={!expanded}>Actions</span>
-					</div>
-
+				<div class="rail-actions">
 					<button
 						type="button"
 						class="rail-item"
 						class:is-busy={refreshing}
 						aria-busy={refreshing}
-						aria-label={refreshing
-							? 'Refreshing board data from GitHub'
-							: 'Refresh board data from GitHub'}
-						data-tip={refreshTip}
+						aria-label={refreshLabel}
 						disabled={loading || refreshing}
 						onclick={onrefresh}
 					>
 						<span class="rail-icon">
 							{#if refreshing}
-								<Issue size={17} />
+								<Issue size={15} />
 							{:else}
 								<Icon name="refresh" />
 							{/if}
 						</span>
-						<span class="rail-copy" aria-hidden={!expanded}>
-							<span class="rail-label">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
-							<span class="rail-value">{refreshValue}</span>
-						</span>
+						<span class="rail-label">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+						<span class="rail-value">{refreshValue}</span>
 					</button>
 				</div>
 
@@ -644,40 +733,14 @@
 					<button
 						type="button"
 						class="rail-item"
-						class:is-open={menu === 'stats'}
-						aria-haspopup="dialog"
-						aria-expanded={menu === 'stats'}
-						aria-label={`Board data. ${statsValue}`}
-						data-tip={`Board data · ${statsValue}`}
-						onclick={(event) => toggleMenu('stats', event.currentTarget)}
-					>
-						<span class="rail-icon">
-							<Icon name="chart" />
-							{#if warnings.length > 0}
-								<span class="rail-dot is-warning is-on"></span>
-							{/if}
-						</span>
-						<span class="rail-copy" aria-hidden={!expanded}>
-							<span class="rail-label">Board data</span>
-							<span class="rail-value">{statsValue}</span>
-						</span>
-						<span class="rail-trailing"><Icon name="chevron-right" size={14} /></span>
-					</button>
-
-					<button
-						type="button"
-						class="rail-item"
 						class:is-open={menu === 'account'}
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'account'}
 						aria-label={`GitHub account. ${accountValue}`}
-						data-tip={`GitHub account · ${accountValue}`}
 						onclick={(event) => toggleMenu('account', event.currentTarget)}
 					>
 						{#if session.loading}
-							<span class="rail-icon">
-								<Ring size={17} />
-							</span>
+							<span class="rail-icon"><Ring size={15} /></span>
 						{:else if session.user?.avatarUrl}
 							<img
 								class="rail-avatar"
@@ -686,15 +749,11 @@
 								referrerpolicy="no-referrer"
 							/>
 						{:else}
-							<span class="rail-icon">
-								<Icon name="user" />
-							</span>
+							<span class="rail-icon"><Icon name="user" /></span>
 						{/if}
-						<span class="rail-copy" aria-hidden={!expanded}>
-							<span class="rail-label">Account</span>
-							<span class="rail-value">{accountValue}</span>
-						</span>
-						<span class="rail-trailing"><Icon name="chevron-right" size={14} /></span>
+						<span class="rail-label">Account</span>
+						<span class="rail-value">{accountValue}</span>
+						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
 					</button>
 				</div>
 			</div>
@@ -704,101 +763,45 @@
 	<div class="rail-foot">
 		<button
 			type="button"
-			class="rail-item"
-			class:is-open={menu === 'stats'}
-			aria-haspopup="dialog"
-			aria-expanded={menu === 'stats'}
-			aria-label={`Board data. ${statsValue}`}
-			data-tip={`Board data · ${statsValue}`}
-			onclick={(event) => toggleMenu('stats', event.currentTarget)}
-		>
-			<span class="rail-icon">
-				<Icon name="chart" />
-				{#if warnings.length > 0}
-					<span class="rail-dot is-warning is-on"></span>
-				{/if}
-			</span>
-			<span class="rail-copy" aria-hidden={!expanded}>
-				<span class="rail-label">Board data</span>
-				<span class="rail-value">{statsValue}</span>
-			</span>
-			<span class="rail-trailing"><Icon name="chevron-right" size={14} /></span>
-		</button>
-
-		<button
-			type="button"
-			class="rail-item"
+			class="rail-item rail-account"
 			class:is-open={menu === 'account'}
 			aria-haspopup="dialog"
 			aria-expanded={menu === 'account'}
 			aria-label={`GitHub account. ${accountValue}`}
-			data-tip={`GitHub account · ${accountValue}`}
 			onclick={(event) => toggleMenu('account', event.currentTarget)}
 		>
 			{#if session.loading}
-				<span class="rail-icon">
-					<Ring size={17} />
-				</span>
+				<span class="rail-icon"><Ring size={15} /></span>
 			{:else if session.user?.avatarUrl}
 				<img class="rail-avatar" src={session.user.avatarUrl} alt="" referrerpolicy="no-referrer" />
 			{:else}
-				<span class="rail-icon">
-					<Icon name="user" />
-				</span>
+				<span class="rail-icon"><Icon name="user" /></span>
 			{/if}
-			<span class="rail-copy" aria-hidden={!expanded}>
-				<span class="rail-label">Account</span>
-				<span class="rail-value">{accountValue}</span>
-			</span>
-			<span class="rail-trailing"><Icon name="chevron-right" size={14} /></span>
+			<span class="rail-label">Account</span>
+			<span class="rail-value">{accountValue}</span>
+			<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
 		</button>
 
 		<button
 			type="button"
-			class="rail-item"
-			class:is-open={expanded}
-			bind:this={controlsEl}
-			aria-expanded={expanded}
-			aria-controls={isMobile ? 'board-controls-panel' : undefined}
-			aria-label={isMobile
-				? expanded
-					? 'Close board controls'
-					: 'Open board controls'
-				: expanded
-					? 'Collapse sidebar'
-					: 'Expand sidebar'}
-			data-tip={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
-			onclick={toggleExpanded}
+			class="rail-item rail-panel-toggle"
+			bind:this={panelToggleEl}
+			aria-expanded={panelOpen}
+			aria-controls="board-controls-panel"
+			aria-label={panelOpen ? 'Close board controls' : 'Open board controls'}
+			onclick={togglePanel}
 		>
 			<span class="rail-icon">
-				<svg
-					class="panel-icon"
-					width="18"
-					height="18"
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="1.75"
-					stroke-linecap="round"
-					stroke-linejoin="round"
-					aria-hidden="true"
-				>
-					<rect x="3.5" y="3.5" width="17" height="17" rx="4.5" />
-					<line class="panel-icon-bar" x1="8.5" y1="8" x2="8.5" y2="16" />
-				</svg>
-				{#if isMobile && filtersActive}
+				<Icon name="sliders" size={17} />
+				{#if filtersActive}
 					<span class="rail-dot is-on"></span>
 				{/if}
-			</span>
-			<span class="rail-copy" aria-hidden={!expanded}>
-				<span class="rail-label">Collapse</span>
-				<span class="rail-value">Hide the labels</span>
 			</span>
 		</button>
 	</div>
 </nav>
 
-{#if isMobile && expanded}
+{#if isMobile && panelOpen}
 	<button
 		type="button"
 		class="rail-panel-scrim"
@@ -807,12 +810,12 @@
 		onpointerdown={(event) => {
 			event.stopPropagation();
 			const focusWasInside = railEl?.contains(document.activeElement) ?? false;
-			expanded = false;
+			panelOpen = false;
 			closeMenu(false);
-			if (focusWasInside) controlsEl?.focus({ preventScroll: true });
+			if (focusWasInside) panelToggleEl?.focus({ preventScroll: true });
 		}}
-		in:fade={{ duration: motion.current ? 0 : 180 }}
-		out:fade={{ duration: motion.current ? 0 : 140 }}
+		in:fade={{ duration: motion.current ? 0 : 160 }}
+		out:fade={{ duration: motion.current ? 0 : 120 }}
 	></button>
 {/if}
 
@@ -827,8 +830,8 @@
 			closeMenu(false);
 		}}
 		onclick={(event) => event.preventDefault()}
-		in:fade={{ duration: motion.current ? 0 : 200 }}
-		out:fade={{ duration: motion.current ? 0 : 160 }}
+		in:fade={{ duration: motion.current ? 0 : 180 }}
+		out:fade={{ duration: motion.current ? 0 : 140 }}
 	></button>
 {/if}
 
@@ -846,6 +849,12 @@
 		>
 			<div class="menu-head">
 				<span class="menu-title">{menuTitle}</span>
+				{#if menuSelectionCount > 0}
+					<span class="menu-count">{menuSelectionCount} selected</span>
+					<button type="button" class="menu-reset" onclick={clearCurrentFilter}>Clear</button>
+				{:else if isMultiFilterMenu}
+					<span class="menu-count">All</span>
+				{/if}
 				<button
 					type="button"
 					class="menu-close"
@@ -857,65 +866,50 @@
 			</div>
 
 			{#if shownMenu === 'scope'}
-				<div class="menu-list" role="group" aria-label="Scope options">
-					<button
-						type="button"
-						class="menu-option"
-						aria-pressed={scope === 'open'}
-						onclick={() => chooseScope('open')}
-					>
+				<div class="menu-list" role="radiogroup" aria-label="Scope options">
+					<label class="menu-option">
+						<input
+							type="radio"
+							class="menu-check menu-check-radio"
+							name="board-scope"
+							checked={scope === 'open'}
+							onchange={() => chooseScope('open')}
+						/>
 						<span class="option-copy">
 							<span class="option-label">Open only</span>
 							<span class="option-hint">Hide closed issues</span>
 						</span>
-						{#if scope === 'open'}
-							<span class="option-check"><Icon name="check" size={14} /></span>
-						{/if}
-					</button>
-					<button
-						type="button"
-						class="menu-option"
-						aria-pressed={scope === 'all'}
-						onclick={() => chooseScope('all')}
-					>
+					</label>
+					<label class="menu-option">
+						<input
+							type="radio"
+							class="menu-check menu-check-radio"
+							name="board-scope"
+							checked={scope === 'all'}
+							onchange={() => chooseScope('all')}
+						/>
 						<span class="option-copy">
 							<span class="option-label">All issues</span>
 							<span class="option-hint">Include closed issues</span>
 						</span>
-						{#if scope === 'all'}
-							<span class="option-check"><Icon name="check" size={14} /></span>
-						{/if}
-					</button>
+					</label>
 				</div>
 			{:else if shownMenu === 'milestone'}
 				<div class="menu-list" role="group" aria-label="Milestone filter">
-					<button
-						type="button"
-						class="menu-option"
-						aria-pressed={milestone === 'all'}
-						onclick={() => chooseMilestone('all')}
-					>
-						<span class="option-copy">
-							<span class="option-label">All milestones</span>
-						</span>
-						{#if milestone === 'all'}
-							<span class="option-check"><Icon name="check" size={14} /></span>
-						{/if}
-					</button>
 					{#each options.milestones as option (option.value)}
-						<button
-							type="button"
-							class="menu-option"
-							aria-pressed={milestone === option.value}
-							onclick={() => chooseMilestone(option.value)}
-						>
+						<label class="menu-option">
+							<input
+								type="checkbox"
+								class="menu-check"
+								checked={milestones.includes(option.value)}
+								onchange={() => toggleMilestone(option.value)}
+							/>
 							<span class="option-copy">
 								<span class="option-label">{option.label}</span>
 							</span>
-							{#if milestone === option.value}
-								<span class="option-check"><Icon name="check" size={14} /></span>
-							{/if}
-						</button>
+						</label>
+					{:else}
+						<p class="menu-note">No milestones in this view.</p>
 					{/each}
 				</div>
 			{:else if shownMenu === 'iteration'}
@@ -963,36 +957,21 @@
 					</div>
 				{:else}
 					<div class="menu-list" role="group" aria-label="Iteration filter">
-						<button
-							type="button"
-							class="menu-option"
-							aria-pressed={iteration === 'all'}
-							onclick={() => chooseIteration('all')}
-						>
-							<span class="option-copy">
-								<span class="option-label">All iterations</span>
-							</span>
-							{#if iteration === 'all'}
-								<span class="option-check"><Icon name="check" size={14} /></span>
-							{/if}
-						</button>
 						{#each options.iterations as option (option.value)}
-							<button
-								type="button"
-								class="menu-option"
-								aria-pressed={iteration === option.value}
-								onclick={() => chooseIteration(option.value)}
-							>
+							<label class="menu-option">
+								<input
+									type="checkbox"
+									class="menu-check"
+									checked={iterations.includes(option.value)}
+									onchange={() => toggleIteration(option.value)}
+								/>
 								<span class="option-copy">
 									<span class="option-label">{option.label}</span>
 									{#if option.hint}
 										<span class="option-hint">{option.hint}</span>
 									{/if}
 								</span>
-								{#if iteration === option.value}
-									<span class="option-check"><Icon name="check" size={14} /></span>
-								{/if}
-							</button>
+							</label>
 						{/each}
 						{#if !hasIterationOptions}
 							<p class="menu-note">No iteration values found in this repository's projects.</p>
@@ -1001,64 +980,31 @@
 				{/if}
 			{:else if shownMenu === 'assignee'}
 				<div class="menu-list" role="group" aria-label="Assignee filter">
-					<button
-						type="button"
-						class="menu-option"
-						aria-pressed={assignee === 'all'}
-						onclick={() => chooseAssignee('all')}
-					>
-						<span class="option-copy">
-							<span class="option-label">All assignees</span>
-						</span>
-						{#if assignee === 'all'}
-							<span class="option-check"><Icon name="check" size={14} /></span>
-						{/if}
-					</button>
 					{#each options.assignees as option (option.value)}
-						<button
-							type="button"
-							class="menu-option"
-							aria-pressed={assignee === option.value}
-							onclick={() => chooseAssignee(option.value)}
-						>
+						<label class="menu-option">
+							<input
+								type="checkbox"
+								class="menu-check"
+								checked={assignees.includes(option.value)}
+								onchange={() => toggleAssignee(option.value)}
+							/>
 							<span class="option-copy">
 								<span class="option-label">{option.label}</span>
 							</span>
-							{#if assignee === option.value}
-								<span class="option-check"><Icon name="check" size={14} /></span>
-							{/if}
-						</button>
+						</label>
+					{:else}
+						<p class="menu-note">No assignees in this view.</p>
 					{/each}
 				</div>
 			{:else if shownMenu === 'stats'}
-				<!-- The stats panel owns its own scrolling; make it a focusable region so keyboard users can scroll the notes. -->
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-				<div class="menu-body" role="region" tabindex="0" aria-label="Board data details">
+				<div class="menu-body" role="region" tabindex="0" aria-label="Data notes details">
 					{#if loading}
 						<p class="menu-status">
 							<Issue size={12} color="var(--color-brand-strong)" />
 							{progress || 'Loading repository…'}
 						</p>
 					{/if}
-
-					<dl class="stats-grid">
-						<div class="stat">
-							<dt>Issues</dt>
-							<dd>{counts?.issues ?? '—'}</dd>
-						</div>
-						<div class="stat">
-							<dt>Dependencies</dt>
-							<dd>{counts?.edges ?? '—'}</dd>
-						</div>
-						<div class="stat">
-							<dt>Chains</dt>
-							<dd>{counts?.chains ?? '—'}</dd>
-						</div>
-						<div class="stat">
-							<dt>Independent</dt>
-							<dd>{counts?.independent ?? '—'}</dd>
-						</div>
-					</dl>
 
 					{#if warnings.length > 0}
 						<div class="notes">
@@ -1075,6 +1021,10 @@
 					{:else}
 						<p class="menu-note">No data notes for this view.</p>
 					{/if}
+					<p class="menu-note">
+						Dependencies come from GitHub’s native issue Relationships attribute only. Nothing is
+						parsed from issue text.
+					</p>
 				</div>
 			{:else if shownMenu === 'account'}
 				<div class="menu-body account-body">
@@ -1101,142 +1051,337 @@
 	.rail {
 		--rail-ease: cubic-bezier(0.32, 0.72, 0, 1);
 		--rail-out: cubic-bezier(0.23, 1, 0.32, 1);
-		--rail-dark: #171512;
-		--rail-dark-lift: #211e1a;
-		--rail-dark-deep: #151412;
-		--rail-on-dark-accent: #a9b2ff;
-		--rail-on-dark-muted: #b8afa4;
 		position: fixed;
-		top: max(12px, env(safe-area-inset-top, 0px));
-		bottom: max(12px, env(safe-area-inset-bottom, 0px));
-		left: max(12px, env(safe-area-inset-left, 0px));
+		top: 0;
+		bottom: 0;
+		left: 0;
 		z-index: 50;
 		display: flex;
 		flex-direction: column;
-		width: 60px;
-		border-radius: 22px;
-		box-shadow:
-			0 24px 56px -34px rgb(29 29 29 / 0.36),
-			0 8px 20px -14px rgb(29 29 29 / 0.14);
-		/* Exit snappier than entry: collapsing should feel immediate. */
-		transition: width 200ms var(--rail-ease);
-	}
-
-	.rail.is-expanded {
-		width: min(268px, calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - 12px));
-		transition-duration: 260ms;
-	}
-
-	/* The paper panel is the top layer. It ends above the dock, overlapping
-	   the dark base so the black reads as backing, not as a lid. */
-	.rail-main {
-		position: relative;
-		z-index: 2;
-		display: flex;
-		flex: 1 0 auto;
-		flex-direction: column;
-		margin-bottom: -22px;
-		padding: 7px;
-		border: 1px solid color-mix(in oklab, var(--color-warm) 82%, white);
-		border-radius: 22px;
+		width: var(--rail-width);
+		border-right: 1px solid var(--color-line);
 		background: var(--color-paper);
-		box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.72);
+		color: var(--color-ink);
 	}
 
-	.rail-head,
-	.rail-group,
-	.rail-foot {
+	.rail-main {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-height: 0;
+		padding: 10px 10px 6px;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+		scrollbar-color: var(--color-warm) transparent;
+	}
+
+	.rail-head {
 		display: flex;
 		flex: none;
 		flex-direction: column;
 		gap: 2px;
+		padding-bottom: 10px;
 	}
 
-	.rail-sections {
-		display: contents;
-	}
-
-	.rail-sections-inner {
+	.rail-brand {
 		display: flex;
-		flex: none;
-		flex-direction: column;
+		align-items: center;
+		gap: 9px;
+		height: 38px;
+		padding: 0 6px;
+		border-radius: 6px;
+		color: var(--color-ink);
+		text-decoration: none;
 	}
 
-	.rail-mobile-extras {
+	.brand-mark {
+		display: grid;
+		flex: none;
+		place-items: center;
+		width: 20px;
+		height: 20px;
+	}
+
+	.brand-mark img {
+		display: block;
+		width: 19px;
+		height: 19px;
+	}
+
+	.brand-title {
+		color: var(--color-ink);
+		font-size: 13.5px;
+		font-weight: 600;
+		letter-spacing: -0.015em;
+		line-height: 1.2;
+	}
+
+	.rail-repo {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		height: 32px;
+		padding: 0 6px;
+		border-radius: 6px;
+		color: var(--color-muted);
+		text-decoration: none;
+		transition:
+			background-color 130ms ease,
+			color 130ms ease;
+	}
+
+	.repo-name {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		letter-spacing: -0.01em;
+		line-height: 1.3;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.rail-overview {
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+		margin: 0 2px;
+		padding: 11px 6px 7px;
+		border-top: 1px solid var(--color-line);
+	}
+
+	.overview-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 7px 14px;
+		margin: 0;
+	}
+
+	.overview-stat {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.overview-stat dt {
+		overflow: hidden;
+		color: var(--color-quiet);
+		font-size: 10px;
+		line-height: 1.2;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.overview-stat dd {
+		margin: 0;
+		color: var(--color-ink);
+		font-family: var(--font-mono);
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
+		font-weight: 500;
+		letter-spacing: -0.03em;
+		line-height: 1.1;
+	}
+
+	.overview-notes {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-height: 22px;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 4px;
+		background: transparent;
+		color: var(--color-quiet);
+		font-family: inherit;
+		font-size: 10.5px;
+		font-weight: 500;
+		text-align: left;
+		cursor: pointer;
+		transition: color 120ms ease;
+	}
+
+	.overview-notes.is-warning {
+		color: color-mix(in oklab, var(--color-launch) 72%, var(--color-ink));
+	}
+
+	.overview-notes :global(svg:last-child) {
+		margin-left: auto;
+		opacity: 0.55;
+	}
+
+	.overview-notes:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.rail-search {
+		position: relative;
+		margin: 2px 2px 0;
+	}
+
+	.rail-search-field {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		box-sizing: border-box;
+		height: 34px;
+		padding: 0 9px;
+		border: 1px solid var(--color-line);
+		border-radius: 7px;
+		background: var(--color-canvas);
+		transition:
+			border-color 130ms ease,
+			background-color 130ms ease,
+			box-shadow 130ms ease;
+	}
+
+	.rail-search-field:focus-within {
+		border-color: color-mix(in oklab, var(--color-brand) 45%, transparent);
+		background: var(--color-paper);
+		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-brand) 11%, transparent);
+	}
+
+	.rail-search-icon {
+		display: grid;
+		flex: none;
+		place-items: center;
+		color: var(--color-quiet);
+	}
+
+	.rail-search-input {
+		width: 100%;
+		min-width: 0;
+		height: 100%;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: var(--color-ink);
+		font-family: var(--font-sans);
+		font-size: 12px;
+		outline: none;
+	}
+
+	.rail-search-input::placeholder {
+		color: var(--color-quiet);
+	}
+
+	.rail-search-input::-webkit-search-cancel-button {
 		display: none;
 	}
 
-	.rail-foot {
-		position: relative;
-		z-index: 1;
+	.rail-search-clear {
+		display: grid;
 		flex: none;
-		margin: 0;
-		/* 22px sits behind the paper panel; the rest keeps the first control
-		   below the paper edge with the same optical padding as before. */
-		padding: 29px 8px 8px;
-		border-radius: 0 0 22px 22px;
-		background:
-			radial-gradient(150% 88% at 50% 0%, rgb(255 253 250 / 0.09), transparent 62%),
-			linear-gradient(180deg, var(--rail-dark-lift) 0%, var(--rail-dark-deep) 76%);
+		place-items: center;
+		width: 20px;
+		height: 20px;
+		padding: 0;
+		border: 0;
+		border-radius: 4px;
+		background: transparent;
+		color: var(--color-quiet);
+		cursor: pointer;
 	}
 
-	/* The section marker is one fixed row: a rule when the rail is thin, the
-	   section title in the same slot when it opens. No title row is reserved in
-	   the collapsed rail and nothing moves when the label appears. */
-	.rail-rule {
-		position: relative;
-		flex: none;
-		height: 21px;
-		margin: 0 4px;
+	.rail-search-clear:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 1px;
 	}
 
-	.rail-rule::before {
-		content: '';
+	.rail-search-results {
 		position: absolute;
-		top: 10px;
+		top: calc(100% + 5px);
 		right: 0;
 		left: 0;
-		height: 1px;
-		border-radius: 999px;
-		background: color-mix(in oklab, var(--color-line) 78%, transparent);
-		transition: opacity 100ms ease-out;
+		z-index: 6;
+		max-height: 272px;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		padding: 4px;
+		border: 1px solid var(--color-line);
+		border-radius: 8px;
+		background: var(--color-paper);
+		box-shadow:
+			0 16px 32px -26px rgb(29 29 29 / 0.3),
+			0 6px 14px -12px rgb(29 29 29 / 0.12);
 	}
 
-	.rail.is-expanded .rail-rule::before {
-		opacity: 0;
+	.rail-search-result {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		align-items: baseline;
+		gap: 7px;
+		width: 100%;
+		padding: 7px;
+		border: 0;
+		border-radius: 5px;
+		background: transparent;
+		color: var(--color-ink);
+		font-family: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.rail-search-result:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: -2px;
+	}
+
+	.rail-search-number {
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.rail-search-title {
+		overflow: hidden;
+		font-size: 12px;
+		line-height: 1.35;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.rail-search-state {
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 8.5px;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+	}
+
+	.rail-search-empty {
+		margin: 0;
+		padding: 9px 7px;
+		color: var(--color-quiet);
+		font-size: 11px;
+		line-height: 1.4;
+	}
+
+	.rail-group {
+		display: flex;
+		flex: none;
+		flex-direction: column;
+		gap: 1px;
 	}
 
 	.rail-section {
-		position: absolute;
-		inset: 0 0 0 11px;
-		display: flex;
-		align-items: center;
-		overflow: hidden;
-		/* Pure industrial orange is only 2.8:1 on paper; darken it toward ink
-		   so the 9.5px label clears AA without losing the warm accent. */
-		color: color-mix(in oklab, var(--color-industrial) 72%, var(--color-ink));
-		font-family: var(--font-mono);
-		font-size: 9.5px;
+		display: block;
+		margin: 12px 2px 3px;
+		padding-top: 12px;
+		border-top: 1px solid var(--color-line);
+		color: var(--color-quiet);
+		font-family: var(--font-sans);
+		font-size: 10px;
 		font-weight: 600;
-		line-height: 1;
-		letter-spacing: 0.12em;
+		letter-spacing: 0.08em;
+		line-height: 1.2;
 		text-transform: uppercase;
-		white-space: nowrap;
-		text-overflow: ellipsis;
-		opacity: 0;
-		pointer-events: none;
-		transform: translateX(-4px);
-		transition:
-			opacity 100ms ease-out,
-			transform 160ms var(--rail-out);
-	}
-
-	.rail.is-expanded .rail-section {
-		opacity: 1;
-		transform: none;
-		transition:
-			opacity 160ms ease-out 60ms,
-			transform 200ms var(--rail-out) 60ms;
 	}
 
 	.rail-item {
@@ -1244,14 +1389,14 @@
 		display: flex;
 		flex: none;
 		align-items: center;
-		gap: 10px;
+		gap: 9px;
 		box-sizing: border-box;
 		width: 100%;
-		height: 40px;
+		height: 36px;
 		margin: 0;
-		padding: 0 10px;
+		padding: 0 7px;
 		border: 0;
-		border-radius: 11px;
+		border-radius: 6px;
 		background: transparent;
 		color: var(--color-muted);
 		font-family: inherit;
@@ -1261,18 +1406,13 @@
 		cursor: pointer;
 		touch-action: manipulation;
 		transition:
-			background-color 150ms ease,
-			color 150ms ease,
-			transform 120ms var(--rail-out);
-	}
-
-	.rail-item:active:not(:disabled) {
-		transform: scale(0.98);
+			background-color 130ms ease,
+			color 130ms ease;
 	}
 
 	.rail-item:disabled {
 		cursor: default;
-		opacity: 0.42;
+		opacity: 0.5;
 	}
 
 	.rail-item.is-busy:disabled {
@@ -1285,91 +1425,12 @@
 
 	.rail-item:focus-visible {
 		outline: 2px solid var(--color-brand-strong);
-		outline-offset: 2px;
+		outline-offset: -2px;
 	}
 
 	.rail-item.is-open {
-		background: color-mix(in oklab, var(--color-chip) 82%, transparent);
+		background: var(--color-chip);
 		color: var(--color-ink);
-	}
-
-	.rail-item.is-open .rail-icon {
-		color: var(--color-brand-strong);
-	}
-
-	/* The foot is the rail's power base: filters stay on paper, while the
-	   persistent system controls sit on a black dock. */
-	.rail-foot .rail-item {
-		color: rgb(255 253 250 / 0.76);
-	}
-
-	.rail-foot .rail-label {
-		color: var(--color-paper);
-	}
-
-	.rail-foot .rail-value {
-		color: var(--rail-on-dark-muted);
-	}
-
-	.rail-foot .rail-trailing {
-		color: rgb(255 253 250 / 0.46);
-	}
-
-	.rail-foot .rail-item.is-open {
-		background: rgb(255 253 250 / 0.12);
-		color: var(--color-paper);
-	}
-
-	.rail-foot .rail-item.is-open .rail-icon {
-		color: var(--rail-on-dark-accent);
-	}
-
-	.rail-foot .rail-item:focus-visible {
-		outline-color: var(--rail-on-dark-accent);
-	}
-
-	.rail-foot .rail-dot {
-		box-shadow: 0 0 0 2px var(--rail-dark);
-	}
-
-	.rail-foot .rail-dot.is-warning {
-		background: #ff8a3d;
-	}
-
-	.rail-foot .rail-avatar {
-		background: #2b2824;
-		box-shadow: 0 0 0 1px rgb(255 253 250 / 0.26);
-	}
-
-	.rail-brand {
-		height: 42px;
-		gap: 10px;
-	}
-
-	.brand-mark {
-		position: relative;
-		display: block;
-		flex: none;
-		width: 24px;
-		height: 24px;
-	}
-
-	.brand-mark img {
-		display: block;
-		width: 100%;
-		height: 100%;
-	}
-
-	.brand-loading {
-		position: absolute;
-		top: -4px;
-		right: -4px;
-		display: grid;
-		place-items: center;
-		width: 16px;
-		height: 16px;
-		border-radius: 50%;
-		background: var(--color-paper);
 	}
 
 	.rail-icon {
@@ -1377,113 +1438,63 @@
 		display: grid;
 		flex: none;
 		place-items: center;
-		width: 24px;
-		height: 24px;
+		width: 18px;
+		height: 18px;
+		color: var(--color-quiet);
+		transition: color 130ms ease;
 	}
 
-	/* The bar sits on the right when the rail is thin and slides left when the
-	   panel opens, mirroring the sidebar state. */
-	.panel-icon-bar {
-		transform: translateX(7px);
-		transition: transform 200ms var(--rail-ease);
-	}
-
-	.rail.is-expanded .panel-icon-bar {
-		transform: none;
-		transition-duration: 260ms;
-	}
-
-	.rail-copy {
-		display: flex;
+	.rail-label {
 		flex: 1;
-		flex-direction: column;
-		gap: 1px;
 		min-width: 0;
 		overflow: hidden;
-		opacity: 0;
-		pointer-events: none;
-		transform: translateX(-4px);
-		transition:
-			opacity 110ms ease-out,
-			transform 160ms var(--rail-out);
-	}
-
-	.rail.is-expanded .rail-copy {
-		opacity: 1;
-		transform: none;
-		transition:
-			opacity 170ms ease-out 110ms,
-			transform 200ms var(--rail-out) 110ms;
-	}
-
-	.rail-label,
-	.brand-title {
-		overflow: hidden;
 		color: var(--color-ink);
-		font-size: 12px;
-		font-weight: 500;
-		line-height: 1.25;
+		font-size: 12.5px;
+		font-weight: 450;
 		letter-spacing: -0.005em;
-		white-space: nowrap;
+		line-height: 1.25;
 		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
-	.brand-title {
-		font-size: 13px;
-		font-weight: 600;
-		letter-spacing: -0.015em;
-	}
-
-	.rail-value,
-	.brand-sub {
+	.rail-value {
+		flex: 0 1 auto;
+		max-width: 46%;
 		overflow: hidden;
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
 		font-size: 9.5px;
-		font-weight: 400;
-		line-height: 1.35;
+		line-height: 1.3;
 		letter-spacing: -0.01em;
-		white-space: nowrap;
 		text-overflow: ellipsis;
-	}
-
-	.brand-sub {
-		font-size: 8.5px;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
+		white-space: nowrap;
 	}
 
 	.rail-trailing {
 		display: grid;
 		flex: none;
 		place-items: center;
-		width: 14px;
-		height: 14px;
+		width: 13px;
+		height: 13px;
 		color: var(--color-quiet);
-		opacity: 0;
-		pointer-events: none;
-		transition: opacity 110ms ease-out;
-	}
-
-	.rail.is-expanded .rail-trailing {
-		opacity: 1;
-		transition: opacity 150ms ease-out 110ms;
+		opacity: 0.55;
+		transition: opacity 130ms ease;
 	}
 
 	.rail-dot {
 		position: absolute;
 		top: -1px;
 		right: -1px;
-		width: 6px;
-		height: 6px;
+		width: 5px;
+		height: 5px;
 		border-radius: 50%;
 		background: var(--color-brand-strong);
 		box-shadow: 0 0 0 2px var(--color-paper);
 		opacity: 0;
 		transform: scale(0.5);
 		transition:
-			opacity 140ms ease-out,
-			transform 160ms var(--rail-out);
+			opacity 130ms ease-out,
+			transform 150ms var(--rail-out);
 	}
 
 	.rail-dot.is-on {
@@ -1491,42 +1502,27 @@
 		transform: scale(1);
 	}
 
-	.rail-dot.is-warning {
-		background: var(--color-launch);
-	}
-
 	.rail-switch {
 		position: relative;
 		flex: none;
-		width: 26px;
-		height: 15px;
+		width: 24px;
+		height: 14px;
 		border-radius: 999px;
 		background: color-mix(in oklab, var(--color-warm) 80%, transparent);
 		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-warm) 70%, var(--color-quiet));
-		opacity: 0;
-		pointer-events: none;
-		transition:
-			background-color 170ms ease,
-			opacity 110ms ease-out;
+		transition: background-color 160ms ease;
 	}
 
 	.rail-switch > span {
 		position: absolute;
 		top: 2px;
 		left: 2px;
-		width: 11px;
-		height: 11px;
+		width: 10px;
+		height: 10px;
 		border-radius: 50%;
 		background: var(--color-paper);
 		box-shadow: 0 1px 2px rgb(29 29 29 / 0.24);
-		transition: transform 180ms var(--rail-out);
-	}
-
-	.rail.is-expanded .rail-switch {
-		opacity: 1;
-		transition:
-			background-color 170ms ease,
-			opacity 150ms ease-out 110ms;
+		transition: transform 170ms var(--rail-out);
 	}
 
 	.rail-switch.is-on {
@@ -1535,58 +1531,45 @@
 	}
 
 	.rail-switch.is-on > span {
-		transform: translateX(11px);
+		transform: translateX(10px);
+	}
+
+	.rail-actions {
+		flex: none;
+		margin: 10px 2px 0;
+		padding-top: 8px;
+		border-top: 1px solid var(--color-line);
+	}
+
+	.rail-mobile-extras {
+		display: none;
+	}
+
+	.rail-foot {
+		display: flex;
+		flex: none;
+		flex-direction: column;
+		gap: 2px;
+		margin: 0;
+		padding: 8px 10px;
+		border-top: 1px solid var(--color-line);
+	}
+
+	.rail-foot .rail-item {
+		height: 38px;
 	}
 
 	.rail-avatar {
 		flex: none;
-		width: 24px;
-		height: 24px;
+		width: 22px;
+		height: 22px;
 		border-radius: 50%;
 		background: var(--color-warm);
 		object-fit: cover;
-		box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-warm) 72%, var(--color-quiet));
 	}
 
-	.rail-item[data-tip]::after {
-		content: attr(data-tip);
-		position: absolute;
-		top: 50%;
-		left: calc(100% + 10px);
-		z-index: 3;
-		max-width: min(280px, calc(100vw - 92px));
-		overflow: hidden;
-		padding: 6px 8px;
-		border-radius: 8px;
-		background: var(--color-ink);
-		box-shadow: 0 6px 16px -10px rgb(29 29 29 / 0.45);
-		color: var(--color-paper);
-		font-family: var(--font-sans);
-		font-size: 11px;
-		font-weight: 500;
-		line-height: 1.25;
-		white-space: nowrap;
-		text-overflow: ellipsis;
-		opacity: 0;
-		visibility: hidden;
-		pointer-events: none;
-		transform: translate(-4px, -50%);
-		transition:
-			opacity 120ms ease-out,
-			transform 160ms var(--rail-out),
-			visibility 0s linear 160ms;
-	}
-
-	.rail[data-expanded='false'] .rail-item:focus-visible[data-tip]::after {
-		opacity: 1;
-		visibility: visible;
-		transform: translate(0, -50%);
-		transition-delay: 0s;
-	}
-
-	.rail.has-menu .rail-item[data-tip]::after {
-		opacity: 0;
-		visibility: hidden;
+	.rail-panel-toggle {
+		display: none;
 	}
 
 	.rail-menu-anchor {
@@ -1594,25 +1577,25 @@
 		z-index: 55;
 	}
 
-	.rail-menu-scrim {
-		box-sizing: border-box;
-		position: fixed;
-		inset: 0;
-		z-index: 54;
-		margin: 0;
-		padding: 0;
-		border: 0;
-		border-radius: 0;
-		background: rgb(29 29 29 / 0.32);
-		cursor: default;
-		touch-action: none;
-	}
-
 	.rail-panel-scrim {
 		box-sizing: border-box;
 		position: fixed;
 		inset: 0;
 		z-index: 49;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		cursor: default;
+		touch-action: none;
+	}
+
+	.rail-menu-scrim {
+		box-sizing: border-box;
+		position: fixed;
+		inset: 0;
+		z-index: 54;
 		margin: 0;
 		padding: 0;
 		border: 0;
@@ -1637,19 +1620,15 @@
 	.rail-menu {
 		display: flex;
 		flex-direction: column;
-		width: min(292px, calc(100vw - 96px));
+		width: min(288px, calc(100vw - 96px));
 		max-height: min(72dvh, 540px);
 		overflow: hidden;
-		border: 1px solid color-mix(in oklab, var(--color-warm) 88%, white);
-		border-radius: 18px;
-		background: color-mix(in oklab, var(--color-paper) 94%, transparent);
+		border: 1px solid var(--color-line);
+		border-radius: 12px;
+		background: var(--color-paper);
 		box-shadow:
-			0 24px 56px -30px rgb(29 29 29 / 0.34),
-			0 10px 24px -18px rgb(29 29 29 / 0.18),
-			inset 0 1px 0 rgb(255 255 255 / 0.7);
-		-webkit-backdrop-filter: blur(24px) saturate(1.3);
-		backdrop-filter: blur(24px) saturate(1.3);
-		/* positionMenu sets this to the trigger's offset inside the menu. */
+			0 16px 32px -26px rgb(29 29 29 / 0.3),
+			0 6px 14px -12px rgb(29 29 29 / 0.12);
 		transform-origin: left var(--menu-origin-y, 50%);
 		outline: none;
 	}
@@ -1658,20 +1637,52 @@
 		display: flex;
 		flex: none;
 		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
+		gap: 8px;
 		padding: 8px 8px 8px 12px;
 		border-bottom: 1px solid color-mix(in oklab, var(--color-line) 82%, transparent);
 	}
 
 	.menu-title {
+		margin-right: auto;
+		color: var(--color-quiet);
+		font-family: var(--font-sans);
+		font-size: 10.5px;
+		font-weight: 600;
+		line-height: 1;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+	}
+
+	.menu-count {
+		flex: none;
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
-		font-size: 8.5px;
+		font-size: 9.5px;
+		font-variant-numeric: tabular-nums;
+		line-height: 1;
+		white-space: nowrap;
+	}
+
+	.menu-reset {
+		position: relative;
+		flex: none;
+		padding: 3px 4px;
+		border: 0;
+		border-radius: 5px;
+		background: transparent;
+		color: var(--color-brand-deep);
+		font-family: var(--font-sans);
+		font-size: 10.5px;
 		font-weight: 500;
 		line-height: 1;
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
+		cursor: pointer;
+		touch-action: manipulation;
+		transition: background-color 120ms ease;
+	}
+
+	.menu-reset:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 1px;
 	}
 
 	.menu-close {
@@ -1679,23 +1690,18 @@
 		display: grid;
 		flex: none;
 		place-items: center;
-		width: 24px;
-		height: 24px;
+		width: 26px;
+		height: 26px;
 		padding: 0;
 		border: 0;
-		border-radius: 7px;
+		border-radius: 6px;
 		background: transparent;
 		color: var(--color-quiet);
 		cursor: pointer;
 		touch-action: manipulation;
 		transition:
 			background-color 120ms ease,
-			color 120ms ease,
-			transform 100ms var(--rail-out);
-	}
-
-	.menu-close:active {
-		transform: scale(0.94);
+			color 120ms ease;
 	}
 
 	.menu-close:focus-visible {
@@ -1719,36 +1725,94 @@
 		display: flex;
 		flex: none;
 		align-items: center;
-		gap: 10px;
+		gap: 9px;
+		box-sizing: border-box;
 		width: 100%;
 		min-height: 34px;
 		padding: 6px 9px;
 		border: 0;
-		border-radius: 9px;
+		border-radius: 6px;
 		background: transparent;
 		color: var(--color-ink);
 		font-family: inherit;
 		text-align: left;
 		cursor: pointer;
 		touch-action: manipulation;
-		transition:
-			background-color 120ms ease,
-			color 120ms ease,
-			transform 100ms var(--rail-out);
+		user-select: none;
+		transition: background-color 120ms ease;
 	}
 
-	.menu-option:active {
-		transform: scale(0.985);
-	}
-
-	.menu-option:focus-visible {
+	.menu-option:has(.menu-check:focus-visible) {
 		outline: 2px solid var(--color-brand-strong);
 		outline-offset: -2px;
 	}
 
-	.menu-option[aria-pressed='true'] {
-		background: color-mix(in oklab, var(--color-brand) 9%, transparent);
-		color: var(--color-brand-deep);
+	.menu-option:has(.menu-check:checked) {
+		background: color-mix(in oklab, var(--color-brand) 8%, transparent);
+	}
+
+	.menu-check {
+		display: grid;
+		flex: none;
+		place-content: center;
+		box-sizing: border-box;
+		width: 16px;
+		height: 16px;
+		margin: 0;
+		padding: 0;
+		appearance: none;
+		border: 1px solid color-mix(in oklab, var(--color-warm) 58%, var(--color-muted));
+		border-radius: 4px;
+		background: var(--color-paper);
+		box-shadow: inset 0 1px 1px rgb(29 29 29 / 0.03);
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			border-color 120ms ease;
+	}
+
+	.menu-check::after {
+		content: '';
+		width: 8px;
+		height: 4px;
+		border-bottom: 1.6px solid var(--color-paper);
+		border-left: 1.6px solid var(--color-paper);
+		opacity: 0;
+		transform: translateY(-1px) rotate(-45deg) scale(0.7);
+		transition:
+			opacity 100ms ease,
+			transform 150ms var(--rail-out);
+	}
+
+	.menu-check:checked {
+		border-color: var(--color-brand-strong);
+		background: var(--color-brand-strong);
+	}
+
+	.menu-check:checked::after {
+		opacity: 1;
+		transform: translateY(-1px) rotate(-45deg) scale(1);
+	}
+
+	.menu-check:focus-visible {
+		outline: none;
+	}
+
+	.menu-check-radio {
+		border-radius: 50%;
+	}
+
+	.menu-check-radio::after {
+		width: 7px;
+		height: 7px;
+		border: 0;
+		border-radius: 50%;
+		background: var(--color-paper);
+		transform: scale(0.6);
+	}
+
+	.menu-check-radio:checked::after {
+		transform: scale(1);
 	}
 
 	.option-copy {
@@ -1761,7 +1825,7 @@
 
 	.option-label {
 		overflow: hidden;
-		font-size: 12px;
+		font-size: 13px;
 		font-weight: 500;
 		line-height: 1.3;
 		text-overflow: ellipsis;
@@ -1771,19 +1835,9 @@
 		overflow: hidden;
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
-		font-size: 9px;
+		font-size: 10px;
 		line-height: 1.35;
 		text-overflow: ellipsis;
-	}
-
-	.option-check {
-		display: grid;
-		flex: none;
-		place-items: center;
-		width: 14px;
-		height: 14px;
-		margin-left: auto;
-		color: var(--color-brand-strong);
 	}
 
 	.menu-body {
@@ -1817,58 +1871,17 @@
 		gap: 6px;
 	}
 
-	.stats-grid {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 6px;
-		margin: 0;
-	}
-
-	.stat {
-		padding: 9px 10px;
-		border: 1px solid color-mix(in oklab, var(--color-line) 82%, transparent);
-		border-radius: 11px;
-		background: color-mix(in oklab, var(--color-canvas) 55%, transparent);
-	}
-
-	.stat dt {
-		color: var(--color-quiet);
-		font-family: var(--font-mono);
-		font-size: 8px;
-		font-weight: 500;
-		line-height: 1;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-	}
-
-	.stat dd {
-		margin: 4px 0 0;
-		color: var(--color-ink);
-		font-size: 17px;
-		font-weight: 600;
-		font-variant-numeric: tabular-nums;
-		line-height: 1.1;
-		letter-spacing: -0.02em;
-	}
-
-	.notes {
-		margin-top: 10px;
-		padding-top: 10px;
-		border-top: 1px solid color-mix(in oklab, var(--color-line) 82%, transparent);
-	}
-
 	.notes-title {
 		display: flex;
 		align-items: center;
 		gap: 6px;
 		margin: 0;
 		color: var(--color-launch);
-		font-family: var(--font-mono);
-		font-size: 9px;
-		font-weight: 500;
+		font-family: var(--font-sans);
+		font-size: 10.5px;
+		font-weight: 600;
 		line-height: 1.3;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
+		letter-spacing: 0.01em;
 	}
 
 	.notes-list {
@@ -1878,8 +1891,8 @@
 		margin: 8px 0 0;
 		padding: 0;
 		color: var(--color-muted);
-		font-size: 11px;
-		line-height: 1.45;
+		font-size: 12px;
+		line-height: 1.5;
 		list-style: none;
 	}
 
@@ -1902,9 +1915,9 @@
 	.menu-note {
 		margin: 10px 2px 1px;
 		color: var(--color-quiet);
-		font-family: var(--font-mono);
-		font-size: 9.5px;
-		line-height: 1.4;
+		font-family: var(--font-sans);
+		font-size: 11px;
+		line-height: 1.45;
 	}
 
 	.account-body {
@@ -1912,8 +1925,21 @@
 	}
 
 	@media (hover: hover) and (pointer: fine) {
+		.rail-brand:hover .brand-title,
+		.rail-repo:hover,
+		.overview-notes:hover {
+			color: var(--color-ink);
+		}
+
+		.rail-brand:hover .brand-title {
+			text-decoration: underline;
+			text-decoration-thickness: 1px;
+			text-underline-offset: 3px;
+		}
+
+		.rail-repo:hover,
 		.rail-item:hover:not(:disabled) {
-			background: color-mix(in oklab, var(--color-chip) 76%, transparent);
+			background: color-mix(in oklab, var(--color-chip) 72%, transparent);
 			color: var(--color-ink);
 		}
 
@@ -1921,43 +1947,33 @@
 			color: var(--color-ink);
 		}
 
-		.rail-foot .rail-item:hover:not(:disabled) {
-			background: rgb(255 253 250 / 0.08);
-			color: var(--color-paper);
-		}
-
-		.rail-foot .rail-item:hover:not(:disabled) .rail-icon {
-			color: var(--color-paper);
-		}
-
-		.rail-foot .rail-item.is-open:hover:not(:disabled) {
-			background: rgb(255 253 250 / 0.16);
-		}
-
-		.rail[data-expanded='false'] .rail-item[data-tip]:hover::after {
+		.rail-item:hover:not(:disabled) .rail-trailing {
 			opacity: 1;
-			visibility: visible;
-			transform: translate(0, -50%);
-			transition-delay: 320ms, 320ms, 0s;
 		}
 
-		/* Once a tooltip has opened, siblings should not wait for it. */
-		.rail.tips-warm .rail-item[data-tip]:hover::after {
-			transition-delay: 0s;
-			transition-duration: 0s;
-		}
-
-		.menu-close:hover {
+		.rail-search-clear:hover {
 			background: var(--color-chip);
 			color: var(--color-ink);
 		}
 
-		.menu-option:hover {
-			background: color-mix(in oklab, var(--color-chip) 70%, transparent);
+		.rail-search-result:hover {
+			background: color-mix(in oklab, var(--color-chip) 72%, transparent);
 		}
 
-		.menu-option[aria-pressed='true']:hover {
-			background: color-mix(in oklab, var(--color-brand) 13%, transparent);
+		.menu-close:hover,
+		.menu-reset:hover,
+		.menu-option:hover {
+			background: color-mix(in oklab, var(--color-chip) 72%, transparent);
+			color: var(--color-ink);
+		}
+
+		.menu-check:hover {
+			border-color: color-mix(in oklab, var(--color-brand) 45%, var(--color-warm));
+		}
+
+		.menu-check:checked:hover {
+			border-color: var(--color-brand-deep);
+			background: var(--color-brand-deep);
 		}
 	}
 
@@ -1966,8 +1982,23 @@
 			height: 44px;
 		}
 
-		.rail-brand {
-			height: 46px;
+		.rail-search-field {
+			height: 44px;
+		}
+
+		.rail-search-input {
+			font-size: 16px;
+		}
+
+		.rail-search-clear {
+			width: 44px;
+			height: 44px;
+			margin-right: -8px;
+		}
+
+		.rail-search-result {
+			min-height: 44px;
+			align-items: center;
 		}
 
 		.menu-option {
@@ -1975,30 +2006,25 @@
 			padding-block: 8px;
 		}
 
+		.menu-check {
+			width: 19px;
+			height: 19px;
+		}
+
 		.menu-close {
 			width: 34px;
 			height: 34px;
 		}
 
-		/* Keep the glyph compact while the touch target clears 44px. */
 		.menu-close::before {
 			content: '';
 			position: absolute;
 			inset: -5px;
 		}
 
-		.rail-switch {
-			width: 32px;
-			height: 19px;
-		}
-
-		.rail-switch > span {
-			width: 15px;
-			height: 15px;
-		}
-
-		.rail-switch.is-on > span {
-			transform: translateX(13px);
+		.menu-reset {
+			padding: 8px 6px;
+			font-size: 10px;
 		}
 
 		.account-body :global(button) {
@@ -2012,57 +2038,57 @@
 		}
 	}
 
-	@media (max-height: 680px) and (pointer: fine) {
-		.rail-item {
-			height: 36px;
+	@media (max-height: 700px) and (pointer: fine) {
+		.rail-item,
+		.rail-foot .rail-item {
+			height: 34px;
 		}
 
 		.rail-brand {
-			height: 40px;
+			height: 34px;
+		}
+
+		.rail-overview {
+			padding-top: 9px;
+			padding-bottom: 5px;
+		}
+
+		.rail-section {
+			margin-top: 10px;
+			padding-top: 9px;
 		}
 	}
 
 	@media (max-height: 560px) {
-		.rail {
+		.rail-main {
 			overflow-x: clip;
-			overflow-y: auto;
 			overscroll-behavior: contain;
 			scrollbar-width: none;
 		}
 
-		.rail::-webkit-scrollbar {
+		.rail-main::-webkit-scrollbar {
 			display: none;
 		}
 	}
 
-	/* Phones and short windows: the rail becomes a floating top bar. The
-	   filter/action sections grow out of the same white surface below it. */
+	/* Phones and short windows: the static column becomes a top bar with a
+	   collapsible control panel. */
 	@media (max-width: 767px), (max-height: 540px) {
 		.rail {
-			top: max(12px, env(safe-area-inset-top, 0px));
-			right: max(12px, env(safe-area-inset-right, 0px));
+			top: 0;
+			right: 0;
 			bottom: auto;
-			left: max(12px, env(safe-area-inset-left, 0px));
+			left: 0;
 			width: auto;
-			min-height: 60px;
-			padding: 7px;
-			border: 1px solid color-mix(in oklab, var(--color-warm) 82%, white);
+			padding: max(8px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px))
+				8px max(10px, env(safe-area-inset-left, 0px));
 			flex-direction: row;
 			flex-wrap: wrap;
 			align-items: center;
-			gap: 0 2px;
-			overflow: visible;
-			background: color-mix(in oklab, var(--color-paper) 84%, transparent);
-			box-shadow:
-				0 24px 56px -34px rgb(29 29 29 / 0.36),
-				0 8px 20px -14px rgb(29 29 29 / 0.14),
-				inset 0 1px 0 rgb(255 255 255 / 0.72);
-			-webkit-backdrop-filter: blur(20px) saturate(1.35);
-			backdrop-filter: blur(20px) saturate(1.35);
-		}
-
-		.rail.is-expanded {
-			width: auto;
+			border-right: 0;
+			border-bottom: 1px solid var(--color-line);
+			border-radius: 0;
+			background: var(--color-paper);
 		}
 
 		.rail-main,
@@ -2070,230 +2096,364 @@
 			display: contents;
 		}
 
-		.rail-foot {
-			order: 2;
+		.rail-brand {
+			order: 0;
 			flex: none;
-			flex-direction: row;
-			gap: 0;
-			margin: 0 0 0 auto;
-			padding: 0;
-			border-radius: 14px;
-			background:
-				radial-gradient(140% 160% at 50% 0%, rgb(255 253 250 / 0.08), transparent 60%),
-				linear-gradient(180deg, var(--rail-dark-lift) 0%, var(--rail-dark-deep) 90%);
-			box-shadow: inset 0 1px 0 rgb(255 253 250 / 0.1);
-		}
-
-		/* The bar keeps only the menu toggle; the secondary controls live in
-		   the panel that opens below it. */
-		.rail-foot > .rail-item:not(:last-child) {
-			display: none;
-		}
-
-		.rail-mobile-extras {
-			display: flex;
-			margin-top: 4px;
-			padding-top: 4px;
-			border-top: 1px solid color-mix(in oklab, var(--color-line) 78%, transparent);
-		}
-
-		/* The bar is horizontal and the controls drop down, so turn the panel
-		   glyph on its side. The divider then travels along the new vertical
-		   axis, sliding down when the menu opens. */
-		.panel-icon {
-			transform: rotate(90deg);
-		}
-
-		.panel-icon-bar {
-			transform: none;
-		}
-
-		.rail.is-expanded .panel-icon-bar {
-			transform: translateX(7px);
-		}
-
-		.rail-head > .rail-item,
-		.rail-foot > .rail-item {
-			flex: none;
-			width: auto;
 			height: 44px;
-			padding-inline: 10px;
+			padding: 0 6px;
 		}
 
-		.rail.is-expanded .rail-head > .rail-item,
-		.rail.is-expanded .rail-foot > .rail-item {
-			padding-inline: 10px;
-		}
-
-		.rail-head > .rail-brand {
-			height: 44px;
-		}
-
-		.rail-brand .brand-mark {
-			width: 28px;
-			height: 28px;
-		}
-
-		.rail-head > a[target='_blank'] {
+		.rail-repo {
+			order: 1;
 			flex: 1;
 			min-width: 0;
+			height: 44px;
+			padding: 0 6px;
 		}
 
-		.rail-foot .rail-copy,
-		.rail-foot .rail-trailing {
+		.rail-repo .rail-trailing {
 			display: none;
 		}
 
-		.rail-brand .rail-copy {
+		.rail-foot {
+			order: 2;
+			flex-direction: row;
+			margin: 0 0 0 auto;
+			padding: 0;
+			border: 0;
+			gap: 0;
+		}
+
+		.rail-account {
+			display: none;
+		}
+
+		.rail-panel-toggle {
 			display: flex;
-			opacity: 1;
-			transform: none;
+			justify-content: center;
+			width: 44px;
+			height: 44px;
+			padding: 0;
 		}
 
-		.rail-brand .brand-sub {
-			display: none;
+		.rail-panel-toggle .rail-icon {
+			width: 20px;
+			height: 20px;
 		}
 
-		.rail-head a[target='_blank'] .rail-copy {
-			display: flex;
-			opacity: 1;
-			transform: none;
-		}
-
-		.rail-head a[target='_blank'] .rail-label,
-		.rail-head a[target='_blank'] .rail-trailing {
-			display: none;
-		}
-
-		.rail-head a[target='_blank'] .rail-value {
-			font-size: 10px;
-		}
-
-		/* The open bar is the same surface, grown downward. A zero-to-one
-		   grid row animates the height without measuring it in JS. */
 		.rail-sections {
 			order: 3;
 			display: grid;
 			flex: 0 0 100%;
 			grid-template-rows: 0fr;
 			width: 100%;
-			max-height: none;
-			padding: 0;
-			border: 0;
-			border-radius: 0;
-			background: transparent;
-			box-shadow: none;
-			opacity: 1;
-			visibility: visible;
-			pointer-events: auto;
-			transform: none;
-			transition: grid-template-rows 200ms var(--rail-ease);
+			transition: grid-template-rows 190ms var(--rail-ease);
 		}
 
-		.rail.is-expanded .rail-sections {
+		.rail.is-panel-open .rail-sections {
 			grid-template-rows: 1fr;
-			transition-duration: 260ms;
+			transition-duration: 240ms;
 		}
 
 		.rail-sections-inner {
 			min-height: 0;
-			max-height: min(64dvh, 460px);
+			max-height: min(68dvh, 520px);
 			overflow-x: hidden;
 			overflow-y: auto;
 			overscroll-behavior: contain;
-			padding: 0;
+			padding: 2px 2px 8px;
 			scrollbar-width: thin;
 			scrollbar-color: var(--color-warm) transparent;
-			opacity: 0;
-			transition: opacity 140ms ease-out;
 		}
 
-		.rail-sections-inner::before,
-		.rail-sections-inner::after {
-			content: '';
-			flex: none;
+		.rail-overview {
+			margin-top: 4px;
+			padding-top: 10px;
 		}
 
-		.rail-sections-inner::before {
-			height: 6px;
+		.rail-search-results {
+			position: static;
+			margin-top: 4px;
+			max-height: 220px;
 		}
 
-		.rail-sections-inner::after {
-			height: 4px;
+		.rail-mobile-extras {
+			display: flex;
+			margin-top: 10px;
+			padding-top: 6px;
+			border-top: 1px solid var(--color-line);
 		}
 
-		.rail.is-expanded .rail-sections-inner {
-			opacity: 1;
-			transition: opacity 180ms ease-out 80ms;
+		.rail-mobile-extras .rail-item {
+			height: 40px;
 		}
 
-		.rail-item[data-tip]::after {
-			display: none;
-		}
-	}
-
-	@media (max-width: 359px) {
-		.rail-brand .rail-copy {
-			display: none;
-		}
-	}
-
-	@media (prefers-reduced-transparency: reduce) {
-		.rail,
-		.rail-main,
-		.rail-menu {
-			background: var(--color-paper);
-			-webkit-backdrop-filter: none;
-			backdrop-filter: none;
+		.rail-section {
+			margin-top: 10px;
 		}
 	}
 
 	@media (prefers-contrast: more) {
 		.rail,
-		.rail-main,
 		.rail-menu,
-		.rail-sections {
+		.rail-search-results {
 			border-color: var(--color-muted);
 		}
 
-		.rail-dot {
-			box-shadow: 0 0 0 2px var(--color-paper);
+		.rail-label {
+			color: var(--color-ink);
 		}
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.rail {
-			transition: none;
-		}
-
 		.rail-item,
-		.rail-copy,
+		.rail-icon,
 		.rail-trailing,
 		.rail-switch,
 		.rail-switch > span,
 		.rail-dot,
-		.rail-rule::before,
+		.rail-search-field,
+		.rail-search-result,
 		.rail-section,
 		.rail-sections,
-		.rail-sections-inner,
-		.panel-icon-bar,
 		.menu-option,
 		.menu-close,
-		.rail-item::after {
+		.menu-reset,
+		.menu-check,
+		.menu-check::after,
+		.overview-notes {
 			transition-duration: 0ms;
 		}
 
-		/* The expanded-state rules set longer enter durations at a higher
-		   specificity; hold them at zero here too. */
-		.rail.is-expanded .panel-icon-bar,
-		.rail.is-expanded .rail-sections {
+		.rail.is-panel-open .rail-sections {
 			transition-duration: 0ms;
 		}
+	}
 
-		.rail-item:active,
-		.menu-option:active,
-		.menu-close:active {
-			transform: none;
+	/* ------------------------------------------------------------------ */
+	/* Dark workspace rail                                                 */
+	/* Premium, quiet, and permanently open beside the board.              */
+	/* ------------------------------------------------------------------ */
+
+	.rail {
+		border-right-color: rgb(255 253 250 / 0.09);
+		background: #0b0b0b;
+		color: var(--color-paper);
+		color-scheme: dark;
+	}
+
+	.rail-main,
+	.rail-sections-inner {
+		scrollbar-color: rgb(255 253 250 / 0.2) transparent;
+	}
+
+	.brand-mark img {
+		filter: brightness(0) invert(1);
+	}
+
+	.brand-title,
+	.rail-label {
+		color: var(--color-paper);
+	}
+
+	.rail-repo {
+		color: #8f8f8f;
+	}
+
+	.rail-icon,
+	.rail-repo .rail-icon {
+		color: #8f8f8f;
+	}
+
+	.rail-value {
+		color: #8f8f8f;
+	}
+
+	.rail-trailing {
+		color: #6e6e6e;
+		opacity: 0.8;
+	}
+
+	.rail-overview {
+		border-top-color: rgb(255 253 250 / 0.09);
+	}
+
+	.overview-stat dt {
+		color: #8f8f8f;
+	}
+
+	.overview-stat dd {
+		color: var(--color-paper);
+	}
+
+	.rail .overview-notes {
+		color: #8f8f8f;
+	}
+
+	.rail .overview-notes.is-warning {
+		color: #ff9d7e;
+	}
+
+	.rail-search-field {
+		border-color: transparent;
+		background: rgb(255 253 250 / 0.06);
+	}
+
+	.rail-search-field:focus-within {
+		border-color: rgb(169 183 255 / 0.55);
+		background: rgb(255 253 250 / 0.09);
+		box-shadow: 0 0 0 3px rgb(71 91 255 / 0.22);
+	}
+
+	.rail-search-icon,
+	.rail-search-clear {
+		color: #8f8f8f;
+	}
+
+	.rail-search-input {
+		color: var(--color-paper);
+	}
+
+	.rail-search-input::placeholder {
+		color: #8f8f8f;
+	}
+
+	.rail-section {
+		border-top-color: rgb(255 253 250 / 0.09);
+		color: #8f8f8f;
+	}
+
+	.rail-item {
+		color: #b8b8b8;
+	}
+
+	.rail-item.is-busy .rail-icon {
+		color: #b9c3ff;
+	}
+
+	.rail-item.is-open {
+		background: rgb(255 253 250 / 0.08);
+		color: var(--color-paper);
+	}
+
+	.rail-item.is-open .rail-icon {
+		color: #b9c3ff;
+	}
+
+	.rail-item:focus-visible,
+	.rail-brand:focus-visible,
+	.rail-repo:focus-visible {
+		outline-color: #aab5ff;
+	}
+
+	.rail-brand:focus-visible,
+	.rail-repo:focus-visible {
+		border-radius: 6px;
+		outline: 2px solid #aab5ff;
+		outline-offset: 2px;
+	}
+
+	.rail-dot {
+		box-shadow: 0 0 0 2px #0b0b0b;
+	}
+
+	.rail-switch {
+		background: rgb(255 253 250 / 0.14);
+		box-shadow: inset 0 0 0 1px rgb(255 253 250 / 0.16);
+	}
+
+	.rail-switch > span {
+		background: var(--color-paper);
+	}
+
+	.rail-actions {
+		border-top-color: rgb(255 253 250 / 0.09);
+	}
+
+	.rail-foot {
+		border-top-color: rgb(255 253 250 / 0.09);
+	}
+
+	.rail-avatar {
+		background: #242424;
+		box-shadow: 0 0 0 1px rgb(255 253 250 / 0.18);
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.rail-repo:hover {
+			background: rgb(255 253 250 / 0.06);
+			color: var(--color-paper);
+		}
+
+		.rail-repo:hover .rail-icon {
+			color: var(--color-paper);
+		}
+
+		.rail-brand:hover .brand-title {
+			color: var(--color-paper);
+		}
+
+		.rail-item:hover:not(:disabled) {
+			background: rgb(255 253 250 / 0.06);
+			color: var(--color-paper);
+		}
+
+		.rail-item:hover:not(:disabled) .rail-icon {
+			color: var(--color-paper);
+		}
+
+		.rail-item:hover:not(:disabled) .rail-trailing {
+			color: #bdbdbd;
+			opacity: 1;
+		}
+
+		.rail .overview-notes:hover {
+			background: transparent;
+			color: var(--color-paper);
+		}
+
+		.rail-search-clear:hover {
+			background: rgb(255 253 250 / 0.1);
+			color: var(--color-paper);
+		}
+
+		.rail-panel-toggle:hover:not(:disabled) {
+			background: var(--color-brand-deep);
+			color: var(--color-paper);
+		}
+
+		.rail-panel-toggle:hover:not(:disabled) .rail-icon {
+			color: var(--color-paper);
+		}
+	}
+
+	@media (max-width: 767px), (max-height: 540px) {
+		.rail {
+			border-bottom-color: rgb(255 253 250 / 0.09);
+			background: #0b0b0b;
+		}
+
+		.rail-mobile-extras {
+			border-top-color: rgb(255 253 250 / 0.09);
+		}
+
+		.rail-panel-toggle {
+			border-radius: 8px;
+			background: var(--color-brand-strong);
+			color: var(--color-paper);
+		}
+
+		.rail-panel-toggle:active {
+			background: var(--color-brand-deep);
+		}
+
+		.rail-panel-toggle .rail-icon {
+			color: var(--color-paper);
+		}
+
+		.rail-panel-toggle .rail-dot {
+			background: var(--color-paper);
+			box-shadow: none;
 		}
 	}
 </style>

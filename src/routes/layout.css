@@ -29,6 +29,7 @@
 }
 
 html {
+	--rail-width: 300px;
 	font-family: var(--font-sans);
 	font-optical-sizing: auto;
 	color-scheme: light;
@@ -37,6 +38,12 @@ html {
 	-webkit-text-size-adjust: 100%;
 	-webkit-tap-highlight-color: transparent;
 	overscroll-behavior: none;
+}
+
+@media (max-width: 1023px) {
+	html {
+		--rail-width: 264px;
+	}
 }
 
 body {
@@ -60,6 +67,35 @@ a,
 	textarea,
 	select {
 		font-size: 16px;
+	}
+}
+
+/* Skip navigation: the first Tab reveals it above the board chrome. */
+.skip-link {
+	position: fixed;
+	top: max(10px, env(safe-area-inset-top, 0px));
+	left: max(10px, env(safe-area-inset-left, 0px));
+	z-index: 80;
+	padding: 10px 14px;
+	border-radius: 8px;
+	background: var(--color-ink);
+	color: var(--color-paper);
+	font-size: 13px;
+	font-weight: 500;
+	text-decoration: none;
+	transform: translateY(calc(-100% - 18px));
+	transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.skip-link:focus-visible {
+	outline: 2px solid var(--color-brand-strong);
+	outline-offset: 2px;
+	transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.skip-link {
+		transition: none;
 	}
 }
 
@@ -118,9 +154,6 @@ a,
 	--xy-controls-button-border-color: #e7dfd5;
 	--xy-controls-box-shadow: 0 1px 2px 1px rgb(16 16 16 / 0.04);
 	--xy-attribution-background-color: rgb(245 242 238 / 0.8);
-	--xy-minimap-background-color: #fffdfa;
-	--xy-minimap-mask-background-color: rgb(245 242 238 / 0.7);
-	--xy-minimap-node-background-color: #ddd4c9;
 	--xy-handle-background-color: #b7aea4;
 	--xy-handle-border-color: #fffdfa;
 }
@@ -131,21 +164,15 @@ a,
 	stroke-linejoin: round;
 }
 
-.svelte-flow__controls {
+.board-surface .svelte-flow__controls {
 	overflow: hidden;
 	border: 1px solid var(--color-line);
 	border-radius: 10px;
 }
 
-/* The floating rail overlays the left edge of the canvas. Keep Svelte Flow's
-   top-left legend and bottom-left zoom controls clear of the collapsed rail. */
-.board-surface .svelte-flow__panel.top.left,
-.board-surface .svelte-flow__panel.bottom.left {
-	margin-left: 84px;
-}
-
-/* Edge-to-edge layout on phones: keep canvas chrome out of the notch and
-   home-indicator zones. */
+/* The static rail sits beside the canvas, so the flow chrome only needs its
+   own margin. Edge-to-edge layout on phones: keep canvas chrome out of the
+   notch, the top bar and the home-indicator zones. */
 .board-surface .svelte-flow__panel.top.left {
 	margin-top: calc(15px + env(safe-area-inset-top, 0px));
 }
@@ -159,53 +186,16 @@ a,
 	margin-right: calc(15px + env(safe-area-inset-right, 0px));
 }
 
-/* Floating board notices clear the side rail on desktop and the top bar on
-   compact layouts. */
-.board-alert {
-	top: max(1rem, calc(env(safe-area-inset-top, 0px) + 0.5rem));
-	right: max(1rem, env(safe-area-inset-right, 0px));
-	left: max(84px, calc(env(safe-area-inset-left, 0px) + 72px));
-}
-
-.board-hint-top {
-	top: max(1rem, calc(env(safe-area-inset-top, 0px) + 0.5rem));
-}
-
-.board-hint-bottom {
-	bottom: max(1rem, calc(env(safe-area-inset-bottom, 0px) + 0.5rem));
-}
-
+/* Floating board notices clear the top bar on compact layouts. */
 @media (max-width: 767px), (max-height: 540px) {
-	.board-surface .svelte-flow__panel.top.left,
-	.board-surface .svelte-flow__panel.bottom.left {
-		margin-left: calc(15px + env(safe-area-inset-left, 0px));
-	}
-
 	.board-surface .svelte-flow__panel.top.left {
-		margin-top: calc(max(12px, env(safe-area-inset-top, 0px)) + 72px);
-	}
-
-	.board-alert {
-		top: calc(max(12px, env(safe-area-inset-top, 0px)) + 72px);
-		right: max(1rem, env(safe-area-inset-right, 0px));
-		left: max(1rem, env(safe-area-inset-left, 0px));
-	}
-
-	.board-hint-top {
-		top: calc(max(12px, env(safe-area-inset-top, 0px)) + 72px);
+		margin-top: calc(60px + 15px + env(safe-area-inset-top, 0px));
 	}
 }
 
 .svelte-flow__controls-button {
 	border-bottom-color: var(--color-line);
 	color: var(--color-muted);
-}
-
-.svelte-flow__minimap {
-	overflow: hidden;
-	border: 1px solid var(--color-line);
-	border-radius: 10px;
-	box-shadow: 0 1px 2px rgb(16 16 16 / 0.04);
 }
 
 .svelte-flow__attribution {

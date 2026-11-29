@@ -48,9 +48,12 @@ export const UNASSIGNED = '__unassigned__';
 export const NO_ITERATION = '__no_iteration__';
 
 export interface BoardFilters {
-	milestone: string; // 'all' | milestone title | NO_MILESTONE
-	assignee: string; // 'all' | login | UNASSIGNED
-	iteration: string; // 'all' | iteration key | NO_ITERATION
+	/** Selected milestone titles; empty means all. */
+	milestones: string[];
+	/** Selected logins; empty means all. */
+	assignees: string[];
+	/** Selected iteration keys; empty means all. */
+	iterations: string[];
 	hasOpenPR: boolean;
 }
 
@@ -152,25 +155,27 @@ export function filterOptions(data: RepoData): FilterOptions {
 }
 
 function passesFilters(issue: IssueRecord, filters: BoardFilters): boolean {
-	if (filters.milestone !== 'all') {
+	// Within one menu the selected values are alternatives (OR); different menus
+	// still narrow each other (AND).
+	if (filters.milestones.length > 0) {
 		const value = issue.milestone ? issue.milestone.title : NO_MILESTONE;
-		if (value !== filters.milestone) return false;
+		if (!filters.milestones.includes(value)) return false;
 	}
-	if (filters.assignee !== 'all') {
-		if (filters.assignee === UNASSIGNED) {
-			if (issue.assignees.length > 0) return false;
-		} else if (!issue.assignees.some((user) => user.login === filters.assignee)) {
-			return false;
-		}
+	if (filters.assignees.length > 0) {
+		const matches =
+			issue.assignees.length === 0
+				? filters.assignees.includes(UNASSIGNED)
+				: issue.assignees.some((user) => filters.assignees.includes(user.login));
+		if (!matches) return false;
 	}
-	if (filters.iteration !== 'all') {
-		if (filters.iteration === NO_ITERATION) {
-			if (issue.iterations.length > 0) return false;
-		} else if (
-			!issue.iterations.some((iteration) => iterationKey(iteration) === filters.iteration)
-		) {
-			return false;
-		}
+	if (filters.iterations.length > 0) {
+		const matches =
+			issue.iterations.length === 0
+				? filters.iterations.includes(NO_ITERATION)
+				: issue.iterations.some((iteration) =>
+						filters.iterations.includes(iterationKey(iteration))
+					);
+		if (!matches) return false;
 	}
 	if (filters.hasOpenPR && !issue.linkedPRs.some((pr) => pr.state === 'open')) return false;
 	return true;
@@ -419,7 +424,7 @@ export async function buildBoard(data: RepoData, filters: BoardFilters): Promise
 			hasOpenPR: issue.linkedPRs.some((pr) => pr.state === 'open'),
 			iteration: primaryIteration(iterations),
 			iterationCount: iterations.length,
-			showIteration: filters.iteration === 'all'
+			showIteration: filters.iterations.length === 0
 		};
 	};
 
