@@ -93,15 +93,17 @@ retry.
 
 The drawer mirrors GitHub's issue sidebar. The **assignees**, **labels** and
 **milestone** rows each have a small gear that opens a floating picker anchored
-to that row; the footer adds **Close issue** / **Reopen issue**. There is no
-full edit form — changes apply as you pick them.
+to that row; the footer adds a red **Close issue** with a confirmation step and
+**Reopen issue**. There is no full edit form — changes apply as you pick them.
 
 - **Assignees** — search GitHub's own `assignableUsers` list, add or remove up
   to 10 people (GitHub's limit).
 - **Labels** — filter and toggle the repository's labels.
 - **Milestone** — pick an open milestone or clear it; the row shows the due date
   and GitHub's completion percentage.
-- **State** — close or reopen the issue from the footer.
+- **State** — close the issue from the footer after confirming, or reopen it
+  directly. Closing is the only destructive action and keeps its own busy and
+  error state inside the confirmation.
 
 Every change goes straight to GitHub through a partial GraphQL `updateIssue`
 mutation containing only the changed fields. The result is merged back into the
