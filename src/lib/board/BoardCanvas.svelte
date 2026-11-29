@@ -197,9 +197,9 @@
 		// Reserve the top band for the legend and the status pill; the board
 		// starts underneath its own chrome instead of colliding with it.
 		if (compact) return { left: 16, top: 84 };
-		const rail = document.querySelector<HTMLElement>('.rail');
-		const railRight = rail ? rail.getBoundingClientRect().right : 72;
-		return { left: Math.max(16, railRight + 20), top: 56 };
+		// The rail sits in the page layout beside the canvas, so the surface is
+		// already clear of it; only the legend needs a small inset here.
+		return { left: 20, top: 56 };
 	}
 
 	function minReadZoom(): number {
