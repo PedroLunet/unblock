@@ -4,6 +4,7 @@
 	import { Ring } from 'loadsv';
 	import { cleanNext } from './next';
 	import { canReadProjects, canWriteIssues, session } from './session.svelte';
+	import Icon from '#lib/ui/Icon.svelte';
 
 	interface Props {
 		/** Where GitHub should send the user after signing in. */
@@ -55,146 +56,553 @@
 	}
 </script>
 
-<div class="flex flex-col gap-2">
-	<div class="flex flex-wrap items-center gap-2 text-xs">
-		{#if session.user}
+<div class="auth-panel">
+	{#if session.user}
+		<div class="account-identity">
 			{#if session.user.avatarUrl}
 				<img
+					class="account-avatar"
 					src={session.user.avatarUrl}
 					alt=""
-					class="h-5 w-5 rounded-full"
 					referrerpolicy="no-referrer"
 				/>
-			{/if}
-			<span class="text-muted">
-				Signed in as <span class="font-medium text-ink">@{session.user.login}</span>
-			</span>
-			{#if hasWriteAccess}
-				<span
-					class="rounded-[5px] border border-brand/30 bg-brand/5 px-1.5 py-0.5 font-mono text-[9px] tracking-[0.04em] text-brand-deep"
-				>
-					can edit
-				</span>
 			{:else}
-				<span
-					class="rounded-[5px] border border-warm bg-canvas px-1.5 py-0.5 font-mono text-[9px] tracking-[0.04em] text-quiet"
-				>
-					read-only
+				<span class="account-avatar is-fallback" aria-hidden="true">
+					{session.user.login.slice(0, 1).toUpperCase()}
 				</span>
-				<form method="GET" action={resolve('/auth/github/start')} class="inline-flex">
-					<input type="hidden" name="next" value={target} />
-					<input type="hidden" name="write" value="1" />
-					<button type="submit" class="text-xs font-medium text-brand-strong hover:underline">
-						Enable editing
-					</button>
-				</form>
 			{/if}
-			{#if hasPrivateAccess}
-				<span
-					class="rounded-[5px] border border-warm bg-canvas px-1.5 py-0.5 font-mono text-[9px] tracking-[0.04em] text-muted"
-				>
-					private access
-				</span>
-			{:else if showPrivateChoice}
-				<form method="GET" action={resolve('/auth/github/start')} class="inline-flex">
-					<input type="hidden" name="next" value={target} />
-					<input type="hidden" name="private" value="1" />
-					{#if allowEditing}
+			<span class="account-identity-copy">
+				<span class="account-login">@{session.user.login}</span>
+				<span class="account-meta">Connected to GitHub</span>
+			</span>
+		</div>
+
+		<ul class="access-list" aria-label="GitHub access">
+			<li class="access-row">
+				<span class="access-label">Editing issues</span>
+				{#if hasWriteAccess}
+					<span class="access-state">
+						<Icon name="check" size={12} class="access-check" />
+						Enabled
+					</span>
+				{:else}
+					<form method="GET" action={resolve('/auth/github/start')}>
+						<input type="hidden" name="next" value={target} />
 						<input type="hidden" name="write" value="1" />
-					{/if}
-					<button type="submit" class="text-xs font-medium text-brand-strong hover:underline">
-						Enable private repos
-					</button>
-				</form>
-			{/if}
-			{#if hasProjectAccess}
-				<span
-					class="rounded-[5px] border border-warm bg-canvas px-1.5 py-0.5 font-mono text-[9px] tracking-[0.04em] text-muted"
-				>
-					iterations
-				</span>
-			{:else}
-				<form method="GET" action={resolve('/auth/github/start')} class="inline-flex">
-					<input type="hidden" name="next" value={target} />
-					<input type="hidden" name="projects" value="1" />
-					<button type="submit" class="text-xs font-medium text-brand-strong hover:underline">
-						Enable iterations
-					</button>
-				</form>
-			{/if}
-			<button
-				type="button"
-				class="inline-flex items-center gap-1.5 rounded-md border border-warm bg-paper px-2 py-1 text-xs text-ink hover:bg-canvas disabled:text-quiet"
-				disabled={signingOut}
-				aria-busy={signingOut}
-				onclick={() => void handleSignOut()}
-			>
-				{#if signingOut}<Ring size={11} />{/if}
-				{signingOut ? 'Signing out…' : 'Sign out'}
-			</button>
-		{:else if session.loading}
-			<span class="inline-flex items-center gap-1.5 text-quiet">
-				<Ring size={12} />
-				Checking GitHub session…
-			</span>
-		{:else if !session.configured}
-			{#if showUnavailable}
-				<span class="text-quiet">GitHub sign-in is not configured on this deployment.</span>
-			{/if}
-		{:else}
+						<button type="submit" class="access-action">Enable</button>
+					</form>
+				{/if}
+			</li>
+
 			{#if showPrivateChoice}
-				<label class="flex items-center gap-1.5 text-muted">
-					<input type="checkbox" class="accent-brand" bind:checked={includePrivate} />
-					Include private repositories
-				</label>
+				<li class="access-row">
+					<span class="access-label">Private repositories</span>
+					{#if hasPrivateAccess}
+						<span class="access-state">
+							<Icon name="check" size={12} class="access-check" />
+							Enabled
+						</span>
+					{:else}
+						<form method="GET" action={resolve('/auth/github/start')}>
+							<input type="hidden" name="next" value={target} />
+							<input type="hidden" name="private" value="1" />
+							<button type="submit" class="access-action">Enable</button>
+						</form>
+					{/if}
+				</li>
 			{/if}
-			{#if includePrivate}
-				<span class="text-quiet">Editing is included with private-repository access.</span>
-			{:else}
-				<label class="flex items-center gap-1.5 text-muted">
-					<input type="checkbox" class="accent-brand" bind:checked={allowEditing} />
-					Allow editing issues
-				</label>
-			{/if}
-			<label class="flex items-center gap-1.5 text-muted">
-				<input type="checkbox" class="accent-brand" bind:checked={includeProjects} />
-				Show project iterations
-			</label>
-			<form method="GET" action={resolve('/auth/github/start')} class="inline-flex">
-				<input type="hidden" name="next" value={target} />
-				{#if includePrivate}
-					<input type="hidden" name="private" value="1" />
+
+			<li class="access-row">
+				<span class="access-label">Project iterations</span>
+				{#if hasProjectAccess}
+					<span class="access-state">
+						<Icon name="check" size={12} class="access-check" />
+						Enabled
+					</span>
+				{:else}
+					<form method="GET" action={resolve('/auth/github/start')}>
+						<input type="hidden" name="next" value={target} />
+						<input type="hidden" name="projects" value="1" />
+						<button type="submit" class="access-action">Enable</button>
+					</form>
 				{/if}
-				{#if allowEditing && !includePrivate}
-					<input type="hidden" name="write" value="1" />
-				{/if}
-				{#if includeProjects}
-					<input type="hidden" name="projects" value="1" />
-				{/if}
-				<button
-					type="submit"
-					class="rounded-md bg-brand-strong px-2.5 py-1 text-xs font-medium text-paper shadow-sm hover:bg-brand-deep"
-				>
-					Sign in with GitHub
-				</button>
-			</form>
+			</li>
+		</ul>
+
+		<button
+			type="button"
+			class="auth-signout"
+			disabled={signingOut}
+			aria-busy={signingOut}
+			onclick={() => void handleSignOut()}
+		>
+			{#if signingOut}<Ring size={12} />{/if}
+			{signingOut ? 'Signing out…' : 'Sign out'}
+		</button>
+	{:else if session.loading}
+		<p class="auth-status">
+			<Ring size={12} />
+			Checking GitHub session…
+		</p>
+	{:else if !session.configured}
+		{#if showUnavailable}
+			<p class="auth-status">GitHub sign-in is not configured on this deployment.</p>
 		{/if}
-	</div>
+	{:else}
+		<div class="auth-choices">
+			<label class="auth-choice" class:is-locked={includePrivate}>
+				<input
+					type="checkbox"
+					class="auth-check"
+					checked={includePrivate || allowEditing}
+					disabled={includePrivate}
+					onchange={(event) => (allowEditing = event.currentTarget.checked)}
+				/>
+				<span class="auth-choice-copy">
+					<span class="auth-choice-label">Allow editing issues</span>
+					<span class="auth-choice-hint">
+						{includePrivate ? 'Included with private access' : 'Comment, label and close issues'}
+					</span>
+				</span>
+			</label>
+
+			{#if showPrivateChoice}
+				<label class="auth-choice">
+					<input type="checkbox" class="auth-check" bind:checked={includePrivate} />
+					<span class="auth-choice-copy">
+						<span class="auth-choice-label">Include private repositories</span>
+						<span class="auth-choice-hint">Adds the broader repo scope</span>
+					</span>
+				</label>
+			{/if}
+
+			<label class="auth-choice">
+				<input type="checkbox" class="auth-check" bind:checked={includeProjects} />
+				<span class="auth-choice-copy">
+					<span class="auth-choice-label">Show project iterations</span>
+					<span class="auth-choice-hint">Read-only access to GitHub Projects</span>
+				</span>
+			</label>
+		</div>
+
+		<form class="auth-form" method="GET" action={resolve('/auth/github/start')}>
+			<input type="hidden" name="next" value={target} />
+			{#if includePrivate}
+				<input type="hidden" name="private" value="1" />
+			{/if}
+			{#if allowEditing && !includePrivate}
+				<input type="hidden" name="write" value="1" />
+			{/if}
+			{#if includeProjects}
+				<input type="hidden" name="projects" value="1" />
+			{/if}
+			<button type="submit" class="auth-primary">
+				<Icon name="github" size={16} />
+				Continue with GitHub
+			</button>
+			<p class="auth-note">
+				Reads request no scopes. Editing adds <code>public_repo</code>; private repositories add
+				<code>repo</code>.
+			</p>
+		</form>
+	{/if}
 
 	{#if authError}
-		<p class="text-xs text-[#a9272a]" role="alert">{authErrorMessage}</p>
+		<p class="auth-error" role="alert">{authErrorMessage}</p>
 	{/if}
 </div>
 
 <style>
-	@media (pointer: coarse) {
-		/* Make the whole checkbox label a comfortable tap target. */
-		label {
-			min-height: 44px;
+	.auth-panel {
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+
+	.account-identity {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding-bottom: 12px;
+		border-bottom: 1px solid var(--color-line);
+	}
+
+	.account-avatar {
+		display: grid;
+		flex: none;
+		place-items: center;
+		width: 34px;
+		height: 34px;
+		border-radius: 50%;
+		background: var(--color-chip);
+		object-fit: cover;
+		box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-warm) 70%, transparent);
+	}
+
+	.account-avatar.is-fallback {
+		color: var(--color-muted);
+		font-family: var(--font-mono);
+		font-size: 12px;
+		font-weight: 500;
+	}
+
+	.account-identity-copy {
+		display: flex;
+		min-width: 0;
+		flex-direction: column;
+		gap: 1px;
+	}
+
+	.account-login {
+		overflow: hidden;
+		color: var(--color-ink);
+		font-size: 13.5px;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+		line-height: 1.3;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.account-meta {
+		color: var(--color-quiet);
+		font-size: 11px;
+		line-height: 1.35;
+	}
+
+	.access-list {
+		display: flex;
+		flex-direction: column;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.access-row {
+		display: flex;
+		min-height: 40px;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding-block: 4px;
+		border-bottom: 1px solid color-mix(in oklab, var(--color-line) 72%, transparent);
+	}
+
+	.access-row:last-child {
+		border-bottom: 0;
+	}
+
+	.access-row form {
+		display: flex;
+	}
+
+	.access-label {
+		color: var(--color-ink);
+		font-size: 12.5px;
+		line-height: 1.35;
+	}
+
+	.access-state {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		gap: 5px;
+		color: var(--color-quiet);
+		font-size: 11px;
+		line-height: 1;
+		white-space: nowrap;
+	}
+
+	.access-state :global(.access-check) {
+		color: var(--color-positive);
+	}
+
+	.access-action {
+		display: inline-flex;
+		min-height: 28px;
+		align-items: center;
+		justify-content: center;
+		padding: 0 10px;
+		border: 1px solid var(--color-line);
+		border-radius: 6px;
+		background: var(--color-paper);
+		color: var(--color-muted);
+		font-family: inherit;
+		font-size: 11.5px;
+		font-weight: 500;
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			border-color 120ms ease,
+			color 120ms ease;
+	}
+
+	.access-action:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.auth-signout {
+		display: inline-flex;
+		width: 100%;
+		height: 38px;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		margin-top: 2px;
+		border: 1px solid var(--color-warm);
+		border-radius: 8px;
+		background: transparent;
+		color: var(--color-muted);
+		font-family: inherit;
+		font-size: 12.5px;
+		font-weight: 500;
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			color 120ms ease,
+			transform 100ms ease;
+	}
+
+	.auth-signout:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.auth-signout:disabled {
+		cursor: default;
+		opacity: 0.6;
+	}
+
+	.auth-choices {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+	}
+
+	.auth-choice {
+		display: flex;
+		align-items: flex-start;
+		gap: 10px;
+		padding: 7px 0;
+		cursor: pointer;
+	}
+
+	.auth-choice.is-locked {
+		cursor: default;
+	}
+
+	.auth-check {
+		display: grid;
+		flex: none;
+		place-content: center;
+		box-sizing: border-box;
+		width: 16px;
+		height: 16px;
+		margin: 2px 0 0;
+		padding: 0;
+		appearance: none;
+		border: 1px solid color-mix(in oklab, var(--color-warm) 55%, var(--color-muted));
+		border-radius: 4px;
+		background: var(--color-paper);
+		box-shadow: inset 0 1px 1px rgb(16 16 16 / 0.03);
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			border-color 120ms ease;
+	}
+
+	.auth-check::after {
+		content: '';
+		width: 8px;
+		height: 4px;
+		border-bottom: 1.6px solid var(--color-paper);
+		border-left: 1.6px solid var(--color-paper);
+		opacity: 0;
+		transform: translateY(-1px) rotate(-45deg) scale(0.7);
+		transition:
+			opacity 100ms ease,
+			transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+	}
+
+	.auth-check:checked {
+		border-color: var(--color-ink);
+		background: var(--color-ink);
+	}
+
+	.auth-check:checked::after {
+		opacity: 1;
+		transform: translateY(-1px) rotate(-45deg) scale(1);
+	}
+
+	.auth-check:disabled {
+		cursor: default;
+		opacity: 1;
+	}
+
+	.auth-check:focus-visible {
+		outline: none;
+	}
+
+	.auth-choice:has(.auth-check:focus-visible) {
+		border-radius: 6px;
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.auth-choice-copy {
+		display: flex;
+		min-width: 0;
+		flex-direction: column;
+		gap: 1px;
+	}
+
+	.auth-choice-label {
+		color: var(--color-ink);
+		font-size: 12.5px;
+		font-weight: 500;
+		line-height: 1.35;
+	}
+
+	.auth-choice.is-locked .auth-choice-label {
+		color: var(--color-muted);
+	}
+
+	.auth-choice-hint {
+		color: var(--color-quiet);
+		font-size: 11px;
+		line-height: 1.4;
+	}
+
+	.auth-form {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.auth-primary {
+		display: inline-flex;
+		width: 100%;
+		height: 44px;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		padding: 0 16px;
+		border: 0;
+		border-radius: 8px;
+		background: #0b0b0b;
+		color: var(--color-paper);
+		font-family: inherit;
+		font-size: 13px;
+		font-weight: 500;
+		cursor: pointer;
+		transition:
+			background-color 140ms ease,
+			transform 100ms ease;
+	}
+
+	.auth-primary:active {
+		transform: scale(0.985);
+	}
+
+	.auth-primary:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.auth-note {
+		margin: 0;
+		color: var(--color-quiet);
+		font-size: 10.5px;
+		line-height: 1.55;
+	}
+
+	.auth-note code {
+		color: var(--color-muted);
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+	}
+
+	.auth-status {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		margin: 0;
+		color: var(--color-quiet);
+		font-size: 12px;
+		line-height: 1.45;
+	}
+
+	.auth-error {
+		margin: 0;
+		color: #a9272a;
+		font-size: 12px;
+		line-height: 1.45;
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.access-action:hover {
+			border-color: var(--color-warm);
+			background: var(--color-chip);
+			color: var(--color-ink);
 		}
 
-		button {
+		.auth-signout:hover:not(:disabled) {
+			background: var(--color-chip);
+			color: var(--color-ink);
+		}
+
+		.auth-check:hover:not(:disabled) {
+			border-color: var(--color-muted);
+		}
+
+		.auth-check:checked:hover:not(:disabled) {
+			border-color: #242424;
+			background: #242424;
+		}
+
+		.auth-primary:hover {
+			background: #242424;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.access-row {
+			min-height: 52px;
+		}
+
+		.access-action {
 			min-height: 44px;
+			padding-inline: 14px;
+		}
+
+		.auth-signout {
+			height: 44px;
+		}
+
+		.auth-choice {
+			min-height: 44px;
+			padding: 8px 0;
+		}
+
+		.auth-check {
+			width: 18px;
+			height: 18px;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.access-action,
+		.auth-signout,
+		.auth-check,
+		.auth-check::after,
+		.auth-primary {
+			transition: none;
+		}
+
+		.auth-signout:active,
+		.auth-primary:active {
+			transform: none;
 		}
 	}
 </style>
