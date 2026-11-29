@@ -658,12 +658,19 @@
 		height: 100dvh;
 		overflow: hidden;
 		background: var(--color-canvas);
+		transition: padding-left 280ms cubic-bezier(0.32, 0.72, 0, 1);
 	}
 
 	/* The rail is a real column, not an overlay. */
 	@media (min-width: 768px) and (min-height: 541px) {
 		.board-shell {
 			padding-left: var(--rail-width);
+		}
+
+		@media (prefers-reduced-motion: no-preference) {
+			:global(html.rail-collapsed) .board-shell {
+				transition-duration: 220ms;
+			}
 		}
 	}
 
@@ -925,6 +932,10 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
+		.board-shell {
+			transition: none;
+		}
+
 		.board-action {
 			transition: none;
 		}

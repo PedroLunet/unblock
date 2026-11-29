@@ -46,6 +46,14 @@ html {
 	}
 }
 
+/* The desktop rail collapses to an icon strip. The board shell pads by the
+   same token, so the canvas reclaims the labels' width in one motion. */
+@media (min-width: 768px) and (min-height: 541px) {
+	html.rail-collapsed {
+		--rail-width: 64px;
+	}
+}
+
 body {
 	background: var(--color-canvas);
 	color: var(--color-ink);

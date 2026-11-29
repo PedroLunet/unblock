@@ -1,10 +1,11 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
 	import type { TransitionConfig } from 'svelte/transition';
 	import { Issue, Ring } from 'loadsv';
+	import { browser } from '$app/env';
 	import { resolve } from '$app/paths';
 	import AuthControls from '#lib/auth/AuthControls.svelte';
 	import { session } from '#lib/auth/session.svelte.ts';
@@ -75,6 +76,7 @@
 
 	const MENU_GAP = 10;
 	const VIEWPORT_PAD = 12;
+	const RAIL_COLLAPSED_KEY = 'unblock:rail-collapsed';
 	const FOCUSABLE =
 		'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 	const motion = new MediaQuery('(prefers-reduced-motion: reduce)', false);
@@ -83,14 +85,39 @@
 	const updatedDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 	let isMobile = $derived(compact.current);
 
+	/**
+	 * The collapsed flag is mirrored onto `<html>` (see app.html), so the rail
+	 * paints in its resting width before hydration and never flashes open.
+	 */
+	let collapsed = $state(
+		browser ? document.documentElement.classList.contains('rail-collapsed') : false
+	);
+	let railCollapsed = $derived(collapsed && !isMobile);
 	let panelOpen = $state(false);
 	let menu = $state<MenuId | null>(null);
+	let railHint = $derived(railCollapsed && menu === null);
 	let shownMenu = $state<MenuId | null>(null);
 	let menuTrigger = $state<HTMLElement | null>(null);
 	let menuEl = $state<HTMLElement | null>(null);
 	let menuStyle = $state('left:-9999px;top:-9999px;');
 	let railEl = $state<HTMLElement | null>(null);
 	let panelToggleEl = $state<HTMLButtonElement | null>(null);
+	let searchInputEl = $state<HTMLInputElement | null>(null);
+
+	onMount(() => {
+		const sync = (event: StorageEvent) => {
+			if (event.key !== null && event.key !== RAIL_COLLAPSED_KEY) return;
+			const stored = readCollapsed();
+			if (stored === null || stored === collapsed) return;
+			applyCollapsed(stored, false);
+			if (stored) {
+				closeMenu(false);
+				searchOpen = false;
+			}
+		};
+		window.addEventListener('storage', sync);
+		return () => window.removeEventListener('storage', sync);
+	});
 
 	let wasMobile = false;
 	$effect(() => {
@@ -281,11 +308,50 @@
 		if (next) focusPanelStart();
 	}
 
+	/** `null` means storage is unavailable; callers leave the rail alone. */
+	function readCollapsed(): boolean | null {
+		try {
+			return localStorage.getItem(RAIL_COLLAPSED_KEY) === '1';
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Apply a width without persisting it when `persist` is false: the search
+	 * peek should not overwrite a deliberately collapsed workspace.
+	 */
+	function applyCollapsed(value: boolean, persist = true): void {
+		collapsed = value;
+		document.documentElement.classList.toggle('rail-collapsed', value);
+		if (!persist) return;
+		try {
+			localStorage.setItem(RAIL_COLLAPSED_KEY, value ? '1' : '0');
+		} catch {
+			// A blocked storage API should not block collapsing the rail.
+		}
+	}
+
+	function toggleCollapsed(): void {
+		closeMenu(false);
+		searchOpen = false;
+		applyCollapsed(!collapsed);
+	}
+
+	function expandForSearch(): void {
+		if (!collapsed) {
+			searchInputEl?.focus({ preventScroll: true });
+			return;
+		}
+		applyCollapsed(false, false);
+		void tick().then(() => searchInputEl?.focus({ preventScroll: true }));
+	}
+
 	function focusPanelStart(): void {
 		void tick().then(() => {
 			if (!panelOpen || !isMobile) return;
 			const first = railEl?.querySelector<HTMLElement>(
-				'.rail-sections-inner .rail-item:not([disabled])'
+				'.rail-sections-inner .rail-group .rail-item:not([disabled])'
 			);
 			first?.focus({ preventScroll: true });
 		});
@@ -499,7 +565,12 @@
 >
 	<div class="rail-main">
 		<div class="rail-head">
-			<a class="rail-brand" href={resolve('/')} aria-label="unblock home">
+			<a
+				class="rail-brand"
+				href={resolve('/')}
+				aria-label="unblock home"
+				title={railHint ? 'unblock home' : undefined}
+			>
 				<span class="brand-mark" aria-hidden="true">
 					<img src={mark} alt="" width="19" height="19" draggable="false" />
 				</span>
@@ -512,6 +583,7 @@
 				target="_blank"
 				rel="external noreferrer"
 				aria-label={`Open ${owner}/${repo} on GitHub`}
+				title={railHint ? `${owner}/${repo} on GitHub` : undefined}
 			>
 				<span class="rail-icon"><Icon name="github" size={15} /></span>
 				<span class="repo-name">{owner}/{repo}</span>
@@ -521,50 +593,64 @@
 
 		<div class="rail-sections" id="board-controls-panel" inert={isMobile && !panelOpen}>
 			<div class="rail-sections-inner">
-				<div class="rail-overview" role="region" aria-label="Board summary">
-					<dl class="overview-grid">
-						<div class="overview-stat">
-							<dt>Issues</dt>
-							<dd>{counts?.issues ?? '—'}</dd>
-						</div>
-						<div class="overview-stat">
-							<dt>Dependencies</dt>
-							<dd>{counts?.edges ?? '—'}</dd>
-						</div>
-						<div class="overview-stat">
-							<dt>Chains</dt>
-							<dd>{counts?.chains ?? '—'}</dd>
-						</div>
-						<div class="overview-stat">
-							<dt>Independent</dt>
-							<dd>{counts?.independent ?? '—'}</dd>
-						</div>
-					</dl>
-					<button
-						type="button"
-						class="overview-notes"
-						class:is-warning={warnings.length > 0}
-						aria-haspopup="dialog"
-						aria-expanded={menu === 'stats'}
-						onclick={(event) => toggleMenu('stats', event.currentTarget)}
-					>
-						<Icon name={warnings.length > 0 ? 'alert' : 'info'} size={12} />
-						{notesValue}
-						<Icon name="chevron-right" size={12} />
-					</button>
+				<div class="rail-overview-wrap" inert={railCollapsed}>
+					<div class="rail-overview" role="region" aria-label="Board summary">
+						<dl class="overview-grid">
+							<div class="overview-stat">
+								<dt>Issues</dt>
+								<dd>{counts?.issues ?? '—'}</dd>
+							</div>
+							<div class="overview-stat">
+								<dt>Dependencies</dt>
+								<dd>{counts?.edges ?? '—'}</dd>
+							</div>
+							<div class="overview-stat">
+								<dt>Chains</dt>
+								<dd>{counts?.chains ?? '—'}</dd>
+							</div>
+							<div class="overview-stat">
+								<dt>Independent</dt>
+								<dd>{counts?.independent ?? '—'}</dd>
+							</div>
+						</dl>
+						<button
+							type="button"
+							class="overview-notes"
+							class:is-warning={warnings.length > 0}
+							aria-haspopup="dialog"
+							aria-expanded={menu === 'stats'}
+							onclick={(event) => toggleMenu('stats', event.currentTarget)}
+						>
+							<Icon name={warnings.length > 0 ? 'alert' : 'info'} size={12} />
+							{notesValue}
+							<Icon name="chevron-right" size={12} />
+						</button>
+					</div>
 				</div>
 
 				<div class="rail-search" bind:this={searchEl} role="search">
+					<button
+						type="button"
+						class="rail-item rail-search-trigger"
+						aria-label="Find an issue"
+						title={railHint ? 'Find an issue' : undefined}
+						tabindex={railCollapsed ? undefined : -1}
+						onclick={expandForSearch}
+					>
+						<span class="rail-icon"><Icon name="search" size={15} /></span>
+					</button>
 					<div class="rail-search-field">
 						<span class="rail-search-icon" aria-hidden="true">
 							<Icon name="search" size={13} />
 						</span>
 						<input
+							bind:this={searchInputEl}
 							type="search"
 							class="rail-search-input"
 							placeholder="Find an issue…"
 							aria-label="Find an issue by number or title"
 							aria-controls="rail-search-results"
+							tabindex={railCollapsed ? -1 : undefined}
 							autocomplete="off"
 							autocapitalize="none"
 							autocorrect="off"
@@ -623,6 +709,7 @@
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'scope'}
 						aria-label={`Issues shown: ${scopeValue}. Change scope`}
+						title={railHint ? `Scope · ${scopeValue}` : undefined}
 						onclick={(event) => toggleMenu('scope', event.currentTarget)}
 					>
 						<span class="rail-icon">
@@ -641,6 +728,7 @@
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'milestone'}
 						aria-label={`Milestone: ${milestoneValue}. Change milestone filter`}
+						title={railHint ? `Milestone · ${milestoneValue}` : undefined}
 						onclick={(event) => toggleMenu('milestone', event.currentTarget)}
 					>
 						<span class="rail-icon">
@@ -659,6 +747,7 @@
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'iteration'}
 						aria-label={`Iteration: ${iterationValue}. Change iteration filter`}
+						title={railHint ? `Iteration · ${iterationValue}` : undefined}
 						onclick={(event) => toggleMenu('iteration', event.currentTarget)}
 					>
 						<span class="rail-icon">
@@ -677,6 +766,7 @@
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'assignee'}
 						aria-label={`Assignee: ${assigneeValue}. Change assignee filter`}
+						title={railHint ? `Assignee · ${assigneeValue}` : undefined}
 						onclick={(event) => toggleMenu('assignee', event.currentTarget)}
 					>
 						<span class="rail-icon">
@@ -693,6 +783,7 @@
 						class="rail-item"
 						aria-pressed={hasOpenPR}
 						aria-label={`Only issues with open pull requests: ${hasOpenPR ? 'on' : 'off'}`}
+						title={railHint ? `Pull requests · ${hasOpenPR ? 'Only open' : 'Any'}` : undefined}
 						onclick={() => onhasprchange(!hasOpenPR)}
 					>
 						<span class="rail-icon">
@@ -714,6 +805,7 @@
 						class:is-busy={refreshing}
 						aria-busy={refreshing}
 						aria-label={refreshLabel}
+						title={railHint ? refreshLabel : undefined}
 						disabled={loading || refreshing}
 						onclick={onrefresh}
 					>
@@ -727,6 +819,23 @@
 						<span class="rail-label">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
 						<span class="rail-value">{refreshValue}</span>
 					</button>
+
+					<button
+						type="button"
+						class="rail-item rail-notes"
+						class:is-open={menu === 'stats'}
+						class:is-warning={warnings.length > 0}
+						aria-haspopup="dialog"
+						aria-expanded={menu === 'stats'}
+						aria-label={warnings.length > 0 ? notesValue : 'Data notes'}
+						title={railHint ? (warnings.length > 0 ? notesValue : 'Data notes') : undefined}
+						tabindex={railCollapsed ? undefined : -1}
+						onclick={(event) => toggleMenu('stats', event.currentTarget)}
+					>
+						<span class="rail-icon">
+							<Icon name={warnings.length > 0 ? 'alert' : 'info'} size={15} />
+						</span>
+					</button>
 				</div>
 
 				<div class="rail-group rail-mobile-extras">
@@ -737,6 +846,7 @@
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'account'}
 						aria-label={`GitHub account. ${accountValue}`}
+						title={railHint ? `GitHub account · ${accountValue}` : undefined}
 						onclick={(event) => toggleMenu('account', event.currentTarget)}
 					>
 						{#if session.loading}
@@ -768,6 +878,7 @@
 			aria-haspopup="dialog"
 			aria-expanded={menu === 'account'}
 			aria-label={`GitHub account. ${accountValue}`}
+			title={railHint ? `GitHub account · ${accountValue}` : undefined}
 			onclick={(event) => toggleMenu('account', event.currentTarget)}
 		>
 			{#if session.loading}
@@ -780,6 +891,21 @@
 			<span class="rail-label">Account</span>
 			<span class="rail-value">{accountValue}</span>
 			<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
+		</button>
+
+		<button
+			type="button"
+			class="rail-item rail-collapse"
+			aria-controls="board-controls-panel"
+			aria-expanded={!railCollapsed}
+			aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+			title={railHint ? 'Expand sidebar' : undefined}
+			onclick={toggleCollapsed}
+		>
+			<span class="rail-icon">
+				<Icon name={railCollapsed ? 'chevrons-right' : 'chevrons-left'} size={15} />
+			</span>
+			<span class="rail-label">Collapse sidebar</span>
 		</button>
 
 		<button
@@ -1062,6 +1188,15 @@
 		border-right: 1px solid var(--color-line);
 		background: var(--color-paper);
 		color: var(--color-ink);
+		/* Collapsing leaves faster than it arrives: the board should feel
+		   immediate when it reclaims the column. */
+		transition: width 220ms var(--rail-ease);
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		:global(html:not(.rail-collapsed)) .rail {
+			transition-duration: 280ms;
+		}
 	}
 
 	.rail-main {
@@ -1090,6 +1225,7 @@
 		gap: 9px;
 		height: 38px;
 		padding: 0 6px;
+		overflow: clip;
 		border-radius: 6px;
 		color: var(--color-ink);
 		text-decoration: none;
@@ -1123,6 +1259,7 @@
 		gap: 8px;
 		height: 32px;
 		padding: 0 6px;
+		overflow: clip;
 		border-radius: 6px;
 		color: var(--color-muted);
 		text-decoration: none;
@@ -1143,13 +1280,34 @@
 		white-space: nowrap;
 	}
 
+	.rail-overview-wrap {
+		display: grid;
+		flex: none;
+		grid-template-rows: 1fr;
+		overflow: hidden;
+		transition: grid-template-rows 180ms var(--rail-ease);
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		:global(html:not(.rail-collapsed)) .rail-overview-wrap {
+			transition-duration: 260ms;
+		}
+	}
+
 	.rail-overview {
 		display: flex;
 		flex-direction: column;
 		gap: 7px;
+		min-height: 0;
 		margin: 0 2px;
 		padding: 11px 6px 7px;
+		overflow: hidden;
 		border-top: 1px solid var(--color-line);
+		opacity: 1;
+		visibility: visible;
+		transition:
+			opacity 110ms var(--rail-out) 70ms,
+			visibility 0s linear 0s;
 	}
 
 	.overview-grid {
@@ -1221,11 +1379,26 @@
 
 	.rail-search {
 		position: relative;
+		display: grid;
 		margin: 2px 2px 0;
+	}
+
+	.rail-search .rail-search-trigger {
+		grid-area: 1 / 1;
+		height: 34px;
+		opacity: 0;
+		visibility: hidden;
+		pointer-events: none;
+		transition:
+			opacity 110ms var(--rail-out),
+			visibility 0s linear 110ms,
+			background-color 130ms ease,
+			color 130ms ease;
 	}
 
 	.rail-search-field {
 		display: flex;
+		grid-area: 1 / 1;
 		align-items: center;
 		gap: 7px;
 		box-sizing: border-box;
@@ -1234,10 +1407,14 @@
 		border: 1px solid var(--color-line);
 		border-radius: 7px;
 		background: var(--color-canvas);
+		opacity: 1;
+		visibility: visible;
 		transition:
 			border-color 130ms ease,
 			background-color 130ms ease,
-			box-shadow 130ms ease;
+			box-shadow 130ms ease,
+			opacity 110ms var(--rail-out),
+			visibility 0s linear 0s;
 	}
 
 	.rail-search-field:focus-within {
@@ -1395,6 +1572,7 @@
 		height: 36px;
 		margin: 0;
 		padding: 0 7px;
+		overflow: clip;
 		border: 0;
 		border-radius: 6px;
 		background: transparent;
@@ -1534,11 +1712,61 @@
 		transform: translateX(10px);
 	}
 
+	/* The copy leaves before the column finishes closing and returns as the
+	   labels find their width again. `display` flips at the end of the fade,
+	   so the collapsed row keeps an icon's worth of layout. */
+	.brand-title,
+	.repo-name,
+	.rail-label,
+	.rail-value,
+	.rail-section,
+	.rail-trailing {
+		transition:
+			opacity 110ms var(--rail-out),
+			transform 150ms var(--rail-out),
+			display 110ms allow-discrete;
+	}
+
+	.rail-switch {
+		transition:
+			background-color 160ms ease,
+			opacity 110ms var(--rail-out),
+			transform 150ms var(--rail-out),
+			display 110ms allow-discrete;
+	}
+
+	/* A label that returns with `display` needs a defined entry style, or it
+	   pops to full opacity before the transition can read its start value. */
+	@starting-style {
+		.brand-title,
+		.repo-name,
+		.rail-label,
+		.rail-value,
+		.rail-section,
+		.rail-trailing,
+		.rail-switch {
+			opacity: 0;
+			transform: translateX(-4px);
+		}
+	}
+
 	.rail-actions {
 		flex: none;
 		margin: 10px 2px 0;
 		padding-top: 8px;
 		border-top: 1px solid var(--color-line);
+	}
+
+	/* Data notes stay reachable in the icon strip; expanded they live in the
+	   overview block instead of duplicating the row. */
+	.rail-actions .rail-notes {
+		display: none;
+		opacity: 0;
+		transition:
+			opacity 110ms var(--rail-out),
+			display 110ms allow-discrete,
+			background-color 130ms ease,
+			color 130ms ease;
 	}
 
 	.rail-mobile-extras {
@@ -1986,6 +2214,10 @@
 			height: 44px;
 		}
 
+		.rail-search .rail-search-trigger {
+			height: 44px;
+		}
+
 		.rail-search-input {
 			font-size: 16px;
 		}
@@ -2128,6 +2360,10 @@
 			display: none;
 		}
 
+		.rail-collapse {
+			display: none;
+		}
+
 		.rail-panel-toggle {
 			display: flex;
 			justify-content: center;
@@ -2206,6 +2442,7 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
+		.rail,
 		.rail-item,
 		.rail-icon,
 		.rail-trailing,
@@ -2214,8 +2451,16 @@
 		.rail-dot,
 		.rail-search-field,
 		.rail-search-result,
+		.rail-search-trigger,
 		.rail-section,
 		.rail-sections,
+		.rail-overview-wrap,
+		.rail-overview,
+		.rail-notes,
+		.brand-title,
+		.repo-name,
+		.rail-label,
+		.rail-value,
 		.menu-option,
 		.menu-close,
 		.menu-reset,
@@ -2223,6 +2468,14 @@
 		.menu-check::after,
 		.overview-notes {
 			transition-duration: 0ms;
+		}
+
+		.rail-search .rail-search-trigger,
+		.rail-search-field,
+		.rail-overview,
+		:global(html.rail-collapsed) .rail-search-field,
+		:global(html.rail-collapsed) .rail-overview {
+			transition-delay: 0ms;
 		}
 
 		.rail.is-panel-open .rail-sections {
@@ -2454,6 +2707,157 @@
 		.rail-panel-toggle .rail-dot {
 			background: var(--color-paper);
 			box-shadow: none;
+		}
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Collapsed workspace rail                                            */
+	/* A 64px icon strip. Every control keeps its hit target and menu;     */
+	/* only the copy goes away, so the task never changes.                 */
+	/* ------------------------------------------------------------------ */
+
+	@media (min-width: 768px) and (min-height: 541px) {
+		:global(html.rail-collapsed) .rail-head {
+			padding-bottom: 6px;
+		}
+
+		:global(html.rail-collapsed) .rail-brand,
+		:global(html.rail-collapsed) .rail-repo {
+			padding-right: 0;
+			padding-left: 12px;
+		}
+
+		:global(html.rail-collapsed) .rail-brand {
+			height: 40px;
+		}
+
+		:global(html.rail-collapsed) .rail-repo {
+			height: 36px;
+		}
+
+		:global(html.rail-collapsed) .brand-title,
+		:global(html.rail-collapsed) .repo-name,
+		:global(html.rail-collapsed) .rail-section,
+		:global(html.rail-collapsed) .rail-label,
+		:global(html.rail-collapsed) .rail-value,
+		:global(html.rail-collapsed) .rail-trailing,
+		:global(html.rail-collapsed) .rail-switch {
+			display: none;
+		}
+
+		:global(html.rail-collapsed) .rail-overview-wrap {
+			grid-template-rows: 0fr;
+		}
+
+		:global(html.rail-collapsed) .rail-overview {
+			padding-top: 0;
+			padding-bottom: 0;
+			border-top-width: 0;
+			opacity: 0;
+			visibility: hidden;
+			transition:
+				opacity 110ms var(--rail-out),
+				visibility 0s linear 110ms;
+		}
+
+		:global(html.rail-collapsed) .brand-title,
+		:global(html.rail-collapsed) .repo-name,
+		:global(html.rail-collapsed) .rail-section,
+		:global(html.rail-collapsed) .rail-label,
+		:global(html.rail-collapsed) .rail-value,
+		:global(html.rail-collapsed) .rail-trailing,
+		:global(html.rail-collapsed) .rail-switch {
+			opacity: 0;
+			transform: translateX(-4px);
+		}
+
+		:global(html.rail-collapsed) .rail-search .rail-search-trigger {
+			opacity: 1;
+			visibility: visible;
+			pointer-events: auto;
+			transition:
+				opacity 110ms var(--rail-out),
+				visibility 0s linear 0s,
+				background-color 130ms ease,
+				color 130ms ease;
+		}
+
+		:global(html.rail-collapsed) .rail-search-field {
+			opacity: 0;
+			visibility: hidden;
+			pointer-events: none;
+			transition:
+				opacity 110ms var(--rail-out),
+				visibility 0s linear 110ms;
+		}
+
+		:global(html.rail-collapsed) .rail-item {
+			padding-right: 0;
+			padding-left: 12px;
+		}
+
+		:global(html.rail-collapsed) .rail-account {
+			padding-left: 10px;
+		}
+
+		:global(html.rail-collapsed) .rail-icon {
+			width: 20px;
+			height: 20px;
+		}
+
+		:global(html.rail-collapsed) .rail-account .rail-icon {
+			width: 24px;
+			height: 24px;
+		}
+
+		:global(html.rail-collapsed) .rail-group {
+			margin-top: 8px;
+			padding-top: 8px;
+			border-top: 1px solid rgb(255 253 250 / 0.09);
+		}
+
+		:global(html.rail-collapsed) .rail-actions {
+			margin-right: 0;
+			margin-left: 0;
+			padding-right: 0;
+			padding-left: 0;
+		}
+
+		:global(html.rail-collapsed) .rail-actions .rail-notes {
+			display: flex;
+			opacity: 1;
+		}
+
+		:global(html.rail-collapsed) .rail-notes.is-warning .rail-icon {
+			color: #ff9d7e;
+		}
+
+		:global(html.rail-collapsed) .rail-avatar {
+			width: 24px;
+			height: 24px;
+		}
+	}
+
+	/* The notes shortcut enters only when collapsed; the collapsed rule above
+	   outranks the shared starting style, so give it a matching entry state. */
+	@starting-style {
+		:global(html.rail-collapsed) .rail-actions .rail-notes {
+			opacity: 0;
+			transform: translateX(-4px);
+		}
+	}
+
+	/* The collapsed state sets its own transition shorthands; give reduced
+	   motion the last word for every crossfade it introduces. */
+	@media (prefers-reduced-motion: reduce) {
+		.rail-overview,
+		.rail-actions .rail-notes,
+		.rail-search .rail-search-trigger,
+		:global(html.rail-collapsed) .rail-search .rail-search-trigger,
+		:global(html.rail-collapsed) .rail-search-field,
+		:global(html.rail-collapsed) .rail-overview {
+			transition-duration: 0ms;
+			transition-delay: 0ms;
 		}
 	}
 </style>

@@ -8,6 +8,17 @@
 		/>
 		<meta name="color-scheme" content="light" />
 		<meta name="text-scale" content="scale" />
+		<script>
+			// Apply the persisted rail width before first paint so a collapsed
+			// workspace never flashes open while Svelte hydrates.
+			try {
+				if (localStorage.getItem('unblock:rail-collapsed') === '1') {
+					document.documentElement.classList.add('rail-collapsed');
+				}
+			} catch {
+				// Storage may be blocked; the rail simply starts expanded.
+			}
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">
