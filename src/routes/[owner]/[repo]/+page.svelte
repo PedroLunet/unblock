@@ -6,7 +6,7 @@
 	import type { Edge } from '@xyflow/svelte';
 	import { SvelteFlowProvider } from '@xyflow/svelte';
 	import { Issue } from 'loadsv';
-	import { buildBoard, filterOptions } from '#lib/board/graph.ts';
+	import { buildBoard, filterOptions, passesFilters } from '#lib/board/graph.ts';
 	import type { BoardModel, BoardNode } from '#lib/board/graph.ts';
 	import BoardCanvas from '#lib/board/BoardCanvas.svelte';
 	import BoardNav from '#lib/board/BoardNav.svelte';
@@ -388,6 +388,16 @@
 		const merged: IssueRecord = { ...existing, ...update };
 		const belongsInScope = data.scope === 'all' || merged.state === 'open';
 		merged.inScope = belongsInScope;
+
+		// Editing a field the current view filters on can move the issue on or
+		// off the board. State edits also change other cards' blocker counts.
+		const filters = { milestones, assignees, iterations, hasOpenPR };
+		const wasVisible =
+			data.issues.some((issue) => issue.number === merged.number) &&
+			passesFilters(existing, filters);
+		const willBeVisible = belongsInScope && passesFilters(merged, filters);
+		const needsLayout = update.state !== undefined || wasVisible !== willBeVisible;
+
 		let issues: IssueRecord[];
 		let referenced: IssueRecord[];
 
@@ -413,7 +423,25 @@
 		writeSnapshot(key, buildSnapshot(next));
 		writeRepoCache(key, next);
 		clearOtherRepoEntries(owner, repo, auth, key);
-		void rebuild();
+
+		if (needsLayout) {
+			void rebuild();
+			return;
+		}
+		// An assignee, label, milestone or title edit leaves every card where it
+		// is, so patch the payload in place instead of re-running ELK and
+		// refitting the camera while the drawer is open.
+		refreshIssueNode(merged);
+	}
+
+	/** Update one card's issue without replacing the board or moving the view. */
+	function refreshIssueNode(issue: IssueRecord): void {
+		const nodeId = `issue-${issue.number}`;
+		nodes = nodes.map((node) =>
+			node.id === nodeId && node.type === 'issue'
+				? { ...node, data: { ...node.data, issue } }
+				: node
+		);
 	}
 
 	async function handleSignOut(): Promise<void> {

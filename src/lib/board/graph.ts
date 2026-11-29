@@ -154,7 +154,8 @@ export function filterOptions(data: RepoData): FilterOptions {
 	};
 }
 
-function passesFilters(issue: IssueRecord, filters: BoardFilters): boolean {
+/** True when the issue belongs on the board for these view filters. */
+export function passesFilters(issue: IssueRecord, filters: BoardFilters): boolean {
 	// Within one menu the selected values are alternatives (OR); different menus
 	// still narrow each other (AND).
 	if (filters.milestones.length > 0) {
