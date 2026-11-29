@@ -902,12 +902,13 @@
 		padding: 10px;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		border: 1px solid color-mix(in oklab, var(--color-warm) 88%, white);
-		border-radius: 12px;
+		border: 1.5px solid var(--color-brand);
+		border-radius: 14px;
 		background: var(--color-paper);
 		box-shadow:
-			0 18px 44px -22px rgb(16 16 16 / 0.35),
-			0 8px 18px -14px rgb(16 16 16 / 0.18),
+			0 0 0 3px color-mix(in oklab, var(--color-brand) 9%, transparent),
+			0 28px 56px -34px rgb(16 16 16 / 0.42),
+			0 12px 24px -18px rgb(16 16 16 / 0.18),
 			inset 0 1px 0 rgb(255 255 255 / 0.7);
 		color: var(--color-ink);
 		outline: none;
@@ -939,7 +940,7 @@
 	}
 
 	.picker-title {
-		color: var(--color-quiet);
+		color: var(--color-ink);
 		font-family: var(--font-sans);
 		font-size: 10px;
 		font-weight: 600;
@@ -1098,6 +1099,7 @@
 
 	.picker-option.is-selected {
 		background: color-mix(in oklab, var(--color-brand) 9%, transparent);
+		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-brand) 22%, transparent);
 		color: var(--color-brand-deep);
 	}
 
@@ -1278,7 +1280,7 @@
 
 	@media (prefers-contrast: more) {
 		.picker {
-			border-color: var(--color-muted);
+			border-color: var(--color-brand-deep);
 		}
 	}
 
