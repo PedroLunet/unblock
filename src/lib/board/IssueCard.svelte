@@ -457,7 +457,18 @@
 		--card-border: var(--color-warm);
 	}
 
-	.issue-card[data-tone='closed'] .card-title {
+	.issue-card[data-tone='merged'] {
+		--card-border: var(--color-positive);
+	}
+
+	/* Closed without a merged PR: a muted red that stays quieter than blocked. */
+	.issue-card[data-tone='dropped'] {
+		--card-border: color-mix(in oklab, var(--color-alert-strong) 42%, var(--color-warm));
+	}
+
+	.issue-card[data-tone='closed'] .card-title,
+	.issue-card[data-tone='dropped'] .card-title,
+	.issue-card[data-tone='merged'] .card-title {
 		color: var(--color-muted);
 	}
 
@@ -465,6 +476,14 @@
 		.issue-card[data-tone='unassigned'],
 		.issue-card[data-tone='closed'] {
 			--card-border: var(--color-muted);
+		}
+
+		.issue-card[data-tone='merged'] {
+			--card-border: color-mix(in oklab, var(--color-positive) 80%, var(--color-ink));
+		}
+
+		.issue-card[data-tone='dropped'] {
+			--card-border: color-mix(in oklab, var(--color-alert-strong) 68%, var(--color-warm));
 		}
 
 		.issue-card[data-tone='assigned'] {
