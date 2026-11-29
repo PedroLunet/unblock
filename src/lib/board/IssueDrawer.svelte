@@ -13,6 +13,7 @@
 	import { cleanNext } from '#lib/auth/next.ts';
 	import { canWriteIssues, session } from '#lib/auth/session.svelte.ts';
 	import { Issue } from 'loadsv';
+	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import Drawer from '#lib/ui/Drawer.svelte';
 	import Markdown from '#lib/ui/Markdown.svelte';
 	import IssueSidebar from './IssueSidebar.svelte';
@@ -51,10 +52,19 @@
 	});
 
 	let stateChange = $state<StateChange | null>(null);
+	let confirmingIssue = $state<number | null>(null);
 	let contentRoot = $state<HTMLElement | null>(null);
 
 	let canEdit = $derived(session.user !== null && canWriteIssues(session.user.scopes));
 	let authTarget = $derived(cleanNext(authNext));
+	let confirmOpen = $derived(
+		confirmingIssue !== null && issue !== null && issue.number === confirmingIssue
+	);
+	let confirmDescription = $derived(
+		data?.scope === 'all'
+			? 'This marks the issue as closed on GitHub. You can reopen it at any time.'
+			: 'This marks the issue as closed on GitHub and removes it from the open-issues board. You can reopen it at any time.'
+	);
 	let stateSaving = $derived(
 		stateChange !== null &&
 			issue !== null &&
@@ -67,8 +77,8 @@
 			: null
 	);
 
-	async function toggleState(): Promise<void> {
-		if (!issue || !canEdit || stateSaving) return;
+	async function toggleState(): Promise<boolean> {
+		if (!issue || !canEdit || stateSaving) return false;
 		const number = issue.number;
 		const next = issue.state === 'open' ? 'closed' : 'open';
 		stateChange = { number, saving: true, error: null };
@@ -76,6 +86,7 @@
 			const update = await updateIssue(issue.id, { state: next });
 			stateChange = null;
 			onupdated(update);
+			return true;
 		} catch (err) {
 			stateChange = {
 				number,
@@ -85,7 +96,23 @@
 			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
 			const scroller = contentRoot?.parentElement;
 			if (scroller) scroller.scrollTop = 0;
+			return false;
 		}
+	}
+
+	function requestClose(): void {
+		if (!issue || !canEdit || stateSaving) return;
+		stateChange = null;
+		confirmingIssue = issue.number;
+	}
+
+	async function confirmClose(): Promise<void> {
+		const updated = await toggleState();
+		if (updated) confirmingIssue = null;
+	}
+
+	function cancelClose(): void {
+		confirmingIssue = null;
 	}
 
 	function resolveRows(repoData: RepoData, refs: DependencyRef[]): ResolvedRefRow[] {
@@ -152,6 +179,13 @@
 		const scroller = contentRoot?.parentElement;
 		if (scroller) scroller.scrollTop = 0;
 	});
+
+	// The drawer can close (or lose its issue after a refresh) while the
+	// confirmation is up; never leave a modal pointing at detached content.
+	$effect(() => {
+		if (confirmingIssue === null) return;
+		if (!open || !issue || issue.number !== confirmingIssue) confirmingIssue = null;
+	});
 </script>
 
 {#snippet header()}
@@ -215,10 +249,11 @@
 		{#if canEdit}
 			<button
 				type="button"
-				class="secondary-action"
+				class={['secondary-action', { 'danger-action': issue.state === 'open' }]}
 				disabled={stateSaving}
 				aria-busy={stateSaving}
-				onclick={() => void toggleState()}
+				aria-haspopup={issue.state === 'open' ? 'dialog' : undefined}
+				onclick={() => (issue.state === 'open' ? requestClose() : void toggleState())}
 			>
 				{#if stateSaving}<Issue size={12} />{/if}
 				{stateSaving
@@ -284,7 +319,7 @@
 >
 	{#if issue && data}
 		<div bind:this={contentRoot} class="drawer-content">
-			{#if stateError}
+			{#if stateError && !confirmOpen}
 				<p class="drawer-error" role="alert">{stateError}</p>
 			{/if}
 
@@ -400,6 +435,18 @@
 		</div>
 	{/if}
 </Drawer>
+
+<ConfirmDialog
+	open={confirmOpen}
+	title={issue ? `Close issue #${issue.number}?` : 'Close issue?'}
+	description={confirmDescription}
+	confirmLabel="Close issue"
+	busyLabel="Closing…"
+	busy={confirmOpen && stateSaving}
+	error={confirmOpen ? stateError : null}
+	onconfirm={() => void confirmClose()}
+	oncancel={cancelClose}
+/>
 
 <style>
 	.drawer-content {
@@ -734,6 +781,17 @@
 		opacity: 0.5;
 	}
 
+	/* Closing is destructive, so it leaves the neutral secondary treatment. */
+	.secondary-action.danger-action {
+		border-color: color-mix(in oklab, var(--color-alert) 34%, var(--color-warm));
+		background: color-mix(in oklab, var(--color-alert) 6%, var(--color-paper));
+		color: var(--color-alert-strong);
+	}
+
+	.secondary-action.danger-action:focus-visible {
+		outline-color: var(--color-alert-strong);
+	}
+
 	@media (pointer: coarse) {
 		.ref-row {
 			min-height: 44px;
@@ -774,6 +832,11 @@
 
 		.secondary-action:hover:not(:disabled) {
 			background: var(--color-chip);
+		}
+
+		.secondary-action.danger-action:hover:not(:disabled) {
+			border-color: color-mix(in oklab, var(--color-alert) 46%, var(--color-warm));
+			background: color-mix(in oklab, var(--color-alert) 11%, var(--color-paper));
 		}
 	}
 
