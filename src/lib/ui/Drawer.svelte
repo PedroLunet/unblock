@@ -525,25 +525,26 @@
 		display: grid;
 		flex: none;
 		place-items: center;
-		width: 1px;
-		height: 1px;
+		width: 32px;
+		height: 32px;
 		margin: 0;
 		padding: 0;
-		overflow: hidden;
-		clip-path: inset(50%);
 		border: 0;
-		border-radius: 10px;
+		border-radius: 9px;
 		background: transparent;
 		color: var(--color-quiet);
 		cursor: pointer;
 		touch-action: manipulation;
-		transition: transform 100ms ease-out;
+		transition:
+			background-color 120ms ease,
+			color 120ms ease,
+			transform 100ms ease-out;
 	}
 
 	.drawer-close::after {
 		content: '';
 		position: absolute;
-		inset: -6px;
+		inset: -4px;
 		border-radius: inherit;
 	}
 
@@ -552,10 +553,6 @@
 	}
 
 	.drawer-close:focus-visible {
-		width: 44px;
-		height: 44px;
-		overflow: visible;
-		clip-path: none;
 		background: var(--color-chip);
 		outline: 2px solid var(--color-brand-strong);
 		outline-offset: 2px;
@@ -619,10 +616,24 @@
 			width: 32px;
 			height: 32px;
 			border: 0;
-			background: transparent;
+			background: var(--color-chip);
 			box-shadow: none;
 			outline: 2px solid var(--color-brand-strong);
 			outline-offset: 2px;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.drawer-close {
+			width: 44px;
+			height: 44px;
+			top: 8px;
+			right: 8px;
+		}
+
+		.drawer-close:focus-visible {
+			width: 44px;
+			height: 44px;
 		}
 	}
 
