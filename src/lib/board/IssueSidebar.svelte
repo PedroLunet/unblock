@@ -11,6 +11,7 @@
 	} from '#lib/github';
 	import type { IssueRecord, LabelInfo, MilestoneInfo } from '#lib/github';
 	import { session } from '#lib/auth/session.svelte.ts';
+	import { assigneeRecents } from '#lib/github/assignee-recents.svelte.ts';
 	import { Issue } from 'loadsv';
 	import Icon from '#lib/ui/Icon.svelte';
 
@@ -28,6 +29,7 @@
 	type Field = 'assignees' | 'labels' | 'milestone';
 
 	const MAX_ASSIGNEES = 10;
+	const MAX_RECENT_ASSIGNEES = 5;
 	const dueFormatter = new Intl.DateTimeFormat(undefined, {
 		month: 'short',
 		day: 'numeric',
@@ -80,6 +82,7 @@
 	);
 
 	onMount(() => {
+		assigneeRecents.hydrate();
 		window.addEventListener('pointerdown', handleOutsidePointer, true);
 		window.addEventListener('keydown', handleEscape, true);
 		window.addEventListener('scroll', handleReflow, true);
@@ -323,6 +326,11 @@
 				const target = assigneeTarget;
 				assigneeTarget = null;
 				const update = await updateIssue(issueId, { assigneeIds: target });
+				const previous = new Set(issue.assignees.map((user) => user.id));
+				const added = (update.assignees ?? [])
+					.filter((user) => !previous.has(user.id))
+					.map((user) => user.login);
+				if (added.length > 0) assigneeRecents.record(owner, repo, added);
 				onupdated(update);
 				await tick();
 				if (epoch === issueEpoch && assigneeTarget === null) assigneeDraft = null;
@@ -379,6 +387,21 @@
 		milestoneDraft !== undefined ? milestoneDraft : (issue.milestone?.id ?? null)
 	);
 
+	const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base' });
+
+	function compareByName(a: AssignableUser, b: AssignableUser): number {
+		return (
+			nameCollator.compare(a.name ?? a.login, b.name ?? b.login) ||
+			nameCollator.compare(a.login, b.login)
+		);
+	}
+
+	interface AssigneeGroup {
+		key: 'selected' | 'recent' | 'everyone';
+		label: string | null;
+		users: AssignableUser[];
+	}
+
 	let assigneeChoices = $derived.by(() => {
 		const byId: Record<string, AssignableUser> = {};
 		const query = assigneeQuery.trim().toLowerCase();
@@ -406,7 +429,56 @@
 				};
 			}
 		}
-		return Object.values(byId).sort((a, b) => a.login.localeCompare(b.login));
+		return Object.values(byId);
+	});
+
+	let assigneeGroups = $derived.by(() => {
+		const selectedIds = new Set(selectedAssigneeIds);
+		const selected: AssignableUser[] = [];
+		const rest: AssignableUser[] = [];
+		const selectedLogins: string[] = [];
+		for (const user of assigneeChoices) {
+			if (selectedIds.has(user.id)) {
+				selected.push(user);
+				selectedLogins.push(user.login.toLowerCase());
+			} else {
+				rest.push(user);
+			}
+		}
+		selected.sort(compareByName);
+
+		const availableLogins = new Set(rest.map((user) => user.login.toLowerCase()));
+		const recentLogins = assigneeRecents
+			.forRepo(owner, repo)
+			.map((entry) => entry.login.toLowerCase())
+			.filter((login) => !selectedLogins.includes(login) && availableLogins.has(login))
+			.slice(0, MAX_RECENT_ASSIGNEES);
+		const recentOrder = new Map(recentLogins.map((login, index) => [login, index]));
+
+		const recent: AssignableUser[] = [];
+		const everyone: AssignableUser[] = [];
+		for (const user of rest) {
+			if (recentOrder.has(user.login.toLowerCase())) recent.push(user);
+			else everyone.push(user);
+		}
+		recent.sort(
+			(a, b) =>
+				(recentOrder.get(a.login.toLowerCase()) ?? 0) -
+				(recentOrder.get(b.login.toLowerCase()) ?? 0)
+		);
+		everyone.sort(compareByName);
+
+		const groups: AssigneeGroup[] = [];
+		if (selected.length > 0) groups.push({ key: 'selected', label: 'Selected', users: selected });
+		if (recent.length > 0) groups.push({ key: 'recent', label: 'Recent', users: recent });
+		if (everyone.length > 0) {
+			groups.push({
+				key: 'everyone',
+				label: groups.length > 0 ? 'Everyone' : null,
+				users: everyone
+			});
+		}
+		return groups;
 	});
 
 	let labelChoices = $derived.by(() => {
@@ -719,40 +791,46 @@
 				</p>
 			{/if}
 			<ul class="picker-list">
-				{#each assigneeChoices as user (user.id)}
-					{@const selected = selectedAssigneeIds.includes(user.id)}
-					{@const full = !selected && selectedAssigneeIds.length >= MAX_ASSIGNEES}
-					<li>
-						<label class={['picker-option', { 'is-selected': selected, 'is-disabled': full }]}>
-							<input
-								type="checkbox"
-								class="picker-check"
-								checked={selected}
-								disabled={full}
-								onchange={() => toggleAssignee(user)}
-							/>
-							<span
-								class="relative grid h-5 w-5 shrink-0 place-items-center overflow-hidden rounded-full bg-warm font-mono text-[8px] font-medium text-muted"
-								aria-hidden="true"
-							>
-								{avatarInitial(user)}
-								{#if user.avatarUrl}
-									<img
-										src={user.avatarUrl}
-										alt=""
-										loading="lazy"
-										class="absolute inset-0 h-full w-full object-cover"
-										onerror={hideBrokenAvatar}
-									/>
-								{/if}
-							</span>
-							<span class="flex min-w-0 flex-1 flex-col">
-								<span class="truncate font-medium">{user.name ?? user.login}</span>
-								<span class="truncate font-mono text-[9.5px] text-quiet">@{user.login}</span>
-							</span>
-						</label>
-					</li>
-				{:else}
+				{#each assigneeGroups as group (group.key)}
+					{#if group.label}
+						<li class="picker-group">{group.label}</li>
+					{/if}
+					{#each group.users as user (user.id)}
+						{@const selected = selectedAssigneeIds.includes(user.id)}
+						{@const full = !selected && selectedAssigneeIds.length >= MAX_ASSIGNEES}
+						<li>
+							<label class={['picker-option', { 'is-selected': selected, 'is-disabled': full }]}>
+								<input
+									type="checkbox"
+									class="picker-check"
+									checked={selected}
+									disabled={full}
+									onchange={() => toggleAssignee(user)}
+								/>
+								<span
+									class="relative grid h-5 w-5 shrink-0 place-items-center overflow-hidden rounded-full bg-warm font-mono text-[8px] font-medium text-muted"
+									aria-hidden="true"
+								>
+									{avatarInitial(user)}
+									{#if user.avatarUrl}
+										<img
+											src={user.avatarUrl}
+											alt=""
+											loading="lazy"
+											class="absolute inset-0 h-full w-full object-cover"
+											onerror={hideBrokenAvatar}
+										/>
+									{/if}
+								</span>
+								<span class="flex min-w-0 flex-1 flex-col">
+									<span class="truncate font-medium">{user.name ?? user.login}</span>
+									<span class="truncate font-mono text-[9.5px] text-quiet">@{user.login}</span>
+								</span>
+							</label>
+						</li>
+					{/each}
+				{/each}
+				{#if assigneeChoices.length === 0}
 					<li class="picker-empty">
 						{#if assigneeQuery.trim()}
 							No assignable people match “{assigneeQuery.trim()}”.
@@ -760,7 +838,7 @@
 							No assignable people found.
 						{/if}
 					</li>
-				{/each}
+				{/if}
 			</ul>
 			<p class="picker-note">Only people with access to {owner}/{repo} can be assigned.</p>
 		{:else if active === 'labels'}
@@ -1067,6 +1145,27 @@
 		list-style: none;
 		scrollbar-width: thin;
 		scrollbar-color: var(--color-warm) transparent;
+	}
+
+	.picker-group {
+		padding: 7px 7px 2px;
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 8px;
+		font-weight: 500;
+		line-height: 1.4;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+	}
+
+	.picker-group:first-child {
+		padding-top: 1px;
+	}
+
+	.picker-group:not(:first-child) {
+		margin-top: 3px;
+		border-top: 1px solid color-mix(in oklab, var(--color-warm) 55%, transparent);
+		padding-top: 8px;
 	}
 
 	.picker-option {
