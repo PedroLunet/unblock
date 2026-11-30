@@ -180,6 +180,8 @@ export interface ProjectItems {
 
 export interface ProjectBoard extends ProjectMeta, ProjectItems {
 	activeView: ProjectView;
+	/** A saved copy is shown because a background refresh failed. */
+	stale?: boolean;
 }
 
 export interface ProjectSelection {
@@ -189,11 +191,56 @@ export interface ProjectSelection {
 
 const META_CACHE_PREFIX = 'unblock:project-meta:v1:';
 const ITEMS_CACHE_PREFIX = 'unblock:project-items:v1:';
+const LISTING_CACHE_PREFIX = 'unblock:project-list:v1:';
 const PROJECT_SELECTION_PREFIX = 'unblock:project-selection:v1:';
 const VIEW_ORDER_PREFIX = 'unblock:project-view-order:v1:';
-const TTL_MS = 60 * 60 * 1000;
+/**
+ * Board data is served from cache immediately and revalidated in the
+ * background. Within an hour it is considered current enough to skip the
+ * network entirely. Older entries stay usable (so a board never falls back to
+ * a full loading state just because an hour passed) for up to a week, then
+ * they are dropped. Manual Refresh always bypasses both windows.
+ */
+const FRESH_MS = 60 * 60 * 1000;
+const MAX_CACHE_MS = 7 * 24 * 60 * 60 * 1000;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 5;
+
+/** Keep the most recently used entries for instant tab/view switches. */
+const MAX_MEMORY_META = 24;
+const MAX_MEMORY_ITEMS = 12;
+const MAX_MEMORY_LISTINGS = 12;
+
+interface CacheEntry<T> {
+	data: T;
+	storedAt: number;
+	ageMs: number;
+	fresh: boolean;
+}
+
+interface MemoryEntry<T> {
+	data: T;
+	storedAt: number;
+}
+
+const metaMemory = new Map<string, MemoryEntry<ProjectMeta>>();
+const itemsMemory = new Map<string, MemoryEntry<ProjectItems>>();
+const listingMemory = new Map<string, MemoryEntry<ProjectListing>>();
+const metaInflight = new Map<string, Promise<ProjectMeta>>();
+const itemsInflight = new Map<string, Promise<ProjectItems>>();
+const listingInflight = new Map<string, Promise<ProjectListing>>();
+const listingRevalidating = new Set<string>();
+/**
+ * Bumped whenever cached private data is cleared. In-flight loaders capture
+ * the epoch before their first request and skip the cache write if it changed,
+ * so a fetch that finishes after sign-out cannot resurrect private board data.
+ */
+let cacheEpoch = 0;
+/**
+ * Bumped when a local board write changes membership. An item fetch that
+ * started before that write must not put its now-stale view back in the cache.
+ */
+let itemsGeneration = 0;
 
 function available(): boolean {
 	return typeof localStorage !== 'undefined';
@@ -356,19 +403,73 @@ export function orderProjectViews(views: ProjectView[], order: number[]): Projec
 	});
 }
 
-function readMetaCache(projectId: string): ProjectMeta | null {
+function rememberMemory<T>(
+	map: Map<string, MemoryEntry<T>>,
+	key: string,
+	data: T,
+	storedAt: number,
+	limit: number
+): void {
+	map.delete(key);
+	map.set(key, { data, storedAt });
+	while (map.size > limit) {
+		const oldest = map.keys().next().value;
+		if (oldest === undefined) break;
+		map.delete(oldest);
+	}
+}
+
+function metaCacheKey(projectId: string): string {
+	return `${META_CACHE_PREFIX}${projectId}`;
+}
+
+/** Short, stable key for a view filter; the full query is too long for a key. */
+function filterKey(filter: string): string {
+	if (!filter) return 'all';
+	let hash = 2166136261;
+	for (let i = 0; i < filter.length; i++) {
+		hash ^= filter.charCodeAt(i);
+		hash = Math.imul(hash, 16777619);
+	}
+	return (hash >>> 0).toString(36);
+}
+
+function itemsCacheKey(projectId: string, viewNumber: number, filter: string): string {
+	return `${ITEMS_CACHE_PREFIX}${projectId}:${viewNumber}:${filterKey(filter)}`;
+}
+
+function listingCacheKey(owner: string, repo: string): string {
+	return `${LISTING_CACHE_PREFIX}${owner.toLowerCase()}/${repo.toLowerCase()}`;
+}
+
+function readMetaEntry(projectId: string): CacheEntry<ProjectMeta> | null {
+	const memory = metaMemory.get(projectId);
+	if (memory) {
+		const ageMs = Date.now() - memory.storedAt;
+		if (ageMs <= MAX_CACHE_MS) {
+			rememberMemory(metaMemory, projectId, memory.data, memory.storedAt, MAX_MEMORY_META);
+			return {
+				data: memory.data,
+				storedAt: memory.storedAt,
+				ageMs,
+				fresh: ageMs <= FRESH_MS
+			};
+		}
+		metaMemory.delete(projectId);
+	}
 	if (!available()) return null;
-	const key = `${META_CACHE_PREFIX}${projectId}`;
+	const key = metaCacheKey(projectId);
 	const raw = localStorage.getItem(key);
 	if (!raw) return null;
 	try {
-		const parsed = JSON.parse(raw) as { storedAt: number; meta: ProjectMeta };
-		if (Date.now() - parsed.storedAt > TTL_MS) {
-			localStorage.removeItem(key);
-			return null;
-		}
+		const parsed = JSON.parse(raw) as { storedAt?: number; meta?: ProjectMeta };
+		const storedAt = parsed.storedAt ?? 0;
+		const ageMs = Date.now() - storedAt;
 		if (
 			!parsed.meta ||
+			!Number.isFinite(ageMs) ||
+			ageMs < 0 ||
+			ageMs > MAX_CACHE_MS ||
 			!Array.isArray(parsed.meta.fields) ||
 			!Array.isArray(parsed.meta.fieldDefinitions) ||
 			!Array.isArray(parsed.meta.views)
@@ -376,25 +477,25 @@ function readMetaCache(projectId: string): ProjectMeta | null {
 			localStorage.removeItem(key);
 			return null;
 		}
-		parsed.meta.fromCache = true;
-		return parsed.meta;
+		rememberMemory(metaMemory, projectId, parsed.meta, storedAt, MAX_MEMORY_META);
+		return { data: parsed.meta, storedAt, ageMs, fresh: ageMs <= FRESH_MS };
 	} catch {
 		localStorage.removeItem(key);
 		return null;
 	}
 }
 
-function writeMetaCache(meta: ProjectMeta): boolean {
-	if (!available()) return false;
+function writeMetaCache(meta: ProjectMeta, epoch = cacheEpoch): boolean {
+	if (epoch !== cacheEpoch) return false;
+	const storedAt = Date.now();
+	rememberMemory(metaMemory, meta.id, meta, storedAt, MAX_MEMORY_META);
+	if (!available()) return true;
 	try {
-		localStorage.setItem(
-			`${META_CACHE_PREFIX}${meta.id}`,
-			JSON.stringify({ storedAt: Date.now(), meta })
-		);
+		localStorage.setItem(metaCacheKey(meta.id), JSON.stringify({ storedAt, meta }));
 		return true;
 	} catch {
 		try {
-			localStorage.removeItem(`${META_CACHE_PREFIX}${meta.id}`);
+			localStorage.removeItem(metaCacheKey(meta.id));
 		} catch {
 			/* ignore */
 		}
@@ -402,38 +503,65 @@ function writeMetaCache(meta: ProjectMeta): boolean {
 	}
 }
 
-function itemsCacheKey(projectId: string, viewNumber: number): string {
-	return `${ITEMS_CACHE_PREFIX}${projectId}:${viewNumber}`;
-}
-
-function readItemsCache(projectId: string, viewNumber: number): ProjectItems | null {
+function readItemsEntry(
+	projectId: string,
+	viewNumber: number,
+	filter: string
+): CacheEntry<ProjectItems> | null {
+	const key = itemsCacheKey(projectId, viewNumber, filter);
+	const memory = itemsMemory.get(key);
+	if (memory) {
+		const ageMs = Date.now() - memory.storedAt;
+		if (ageMs <= MAX_CACHE_MS) {
+			rememberMemory(itemsMemory, key, memory.data, memory.storedAt, MAX_MEMORY_ITEMS);
+			return {
+				data: memory.data,
+				storedAt: memory.storedAt,
+				ageMs,
+				fresh: ageMs <= FRESH_MS
+			};
+		}
+		itemsMemory.delete(key);
+	}
 	if (!available()) return null;
-	const key = itemsCacheKey(projectId, viewNumber);
 	const raw = localStorage.getItem(key);
 	if (!raw) return null;
 	try {
-		const parsed = JSON.parse(raw) as { storedAt: number; items: ProjectItems };
-		if (Date.now() - parsed.storedAt > TTL_MS) {
+		const parsed = JSON.parse(raw) as { storedAt?: number; items?: ProjectItems };
+		const storedAt = parsed.storedAt ?? 0;
+		const ageMs = Date.now() - storedAt;
+		if (
+			!parsed.items ||
+			!Array.isArray(parsed.items.items) ||
+			!Number.isFinite(ageMs) ||
+			ageMs < 0 ||
+			ageMs > MAX_CACHE_MS
+		) {
 			localStorage.removeItem(key);
 			return null;
 		}
-		if (!parsed.items || !Array.isArray(parsed.items.items)) {
-			localStorage.removeItem(key);
-			return null;
-		}
-		parsed.items.fromCache = true;
-		return parsed.items;
+		rememberMemory(itemsMemory, key, parsed.items, storedAt, MAX_MEMORY_ITEMS);
+		return { data: parsed.items, storedAt, ageMs, fresh: ageMs <= FRESH_MS };
 	} catch {
 		localStorage.removeItem(key);
 		return null;
 	}
 }
 
-function writeItemsCache(projectId: string, viewNumber: number, items: ProjectItems): boolean {
-	if (!available()) return false;
-	const key = itemsCacheKey(projectId, viewNumber);
+function writeItemsCache(
+	projectId: string,
+	viewNumber: number,
+	filter: string,
+	items: ProjectItems,
+	epoch = cacheEpoch
+): boolean {
+	if (epoch !== cacheEpoch) return false;
+	const storedAt = Date.now();
+	const key = itemsCacheKey(projectId, viewNumber, filter);
+	rememberMemory(itemsMemory, key, items, storedAt, MAX_MEMORY_ITEMS);
+	if (!available()) return true;
 	try {
-		localStorage.setItem(key, JSON.stringify({ storedAt: Date.now(), items }));
+		localStorage.setItem(key, JSON.stringify({ storedAt, items }));
 		return true;
 	} catch {
 		try {
@@ -443,6 +571,87 @@ function writeItemsCache(projectId: string, viewNumber: number, items: ProjectIt
 		}
 		return false;
 	}
+}
+
+function readListingEntry(owner: string, repo: string): CacheEntry<ProjectListing> | null {
+	const key = listingCacheKey(owner, repo);
+	const memory = listingMemory.get(key);
+	if (memory) {
+		const ageMs = Date.now() - memory.storedAt;
+		if (ageMs <= MAX_CACHE_MS) {
+			rememberMemory(listingMemory, key, memory.data, memory.storedAt, MAX_MEMORY_LISTINGS);
+			return {
+				data: memory.data,
+				storedAt: memory.storedAt,
+				ageMs,
+				fresh: ageMs <= FRESH_MS
+			};
+		}
+		listingMemory.delete(key);
+	}
+	if (!available()) return null;
+	const raw = localStorage.getItem(key);
+	if (!raw) return null;
+	try {
+		const parsed = JSON.parse(raw) as { storedAt?: number; listing?: ProjectListing };
+		const storedAt = parsed.storedAt ?? 0;
+		const ageMs = Date.now() - storedAt;
+		if (
+			!parsed.listing ||
+			typeof parsed.listing.repositoryId !== 'string' ||
+			!Array.isArray(parsed.listing.projects) ||
+			!Number.isFinite(ageMs) ||
+			ageMs < 0 ||
+			ageMs > MAX_CACHE_MS
+		) {
+			localStorage.removeItem(key);
+			return null;
+		}
+		rememberMemory(listingMemory, key, parsed.listing, storedAt, MAX_MEMORY_LISTINGS);
+		return { data: parsed.listing, storedAt, ageMs, fresh: ageMs <= FRESH_MS };
+	} catch {
+		localStorage.removeItem(key);
+		return null;
+	}
+}
+
+function writeListingCache(
+	owner: string,
+	repo: string,
+	listing: ProjectListing,
+	epoch = cacheEpoch
+): boolean {
+	if (epoch !== cacheEpoch) return false;
+	const storedAt = Date.now();
+	const key = listingCacheKey(owner, repo);
+	rememberMemory(listingMemory, key, listing, storedAt, MAX_MEMORY_LISTINGS);
+	if (!available()) return true;
+	try {
+		localStorage.setItem(key, JSON.stringify({ storedAt, listing }));
+		return true;
+	} catch {
+		try {
+			localStorage.removeItem(key);
+		} catch {
+			/* ignore */
+		}
+		return false;
+	}
+}
+
+/** Drop the other views' item caches after a local move changes membership. */
+function dropOtherItemsCaches(projectId: string, keepKey: string): void {
+	const prefix = `${ITEMS_CACHE_PREFIX}${projectId}:`;
+	for (const key of [...itemsMemory.keys()]) {
+		if (key.startsWith(prefix) && key !== keepKey) itemsMemory.delete(key);
+	}
+	if (!available()) return;
+	const stale: string[] = [];
+	for (let i = 0; i < localStorage.length; i++) {
+		const key = localStorage.key(i);
+		if (key?.startsWith(prefix) && key !== keepKey) stale.push(key);
+	}
+	for (const key of stale) localStorage.removeItem(key);
 }
 
 /**
@@ -452,6 +661,7 @@ function writeItemsCache(projectId: string, viewNumber: number, items: ProjectIt
  * view's membership.
  */
 export function writeProjectBoardCache(board: ProjectBoard): boolean {
+	itemsGeneration += 1;
 	const meta: ProjectMeta = {
 		id: board.id,
 		number: board.number,
@@ -477,25 +687,29 @@ export function writeProjectBoardCache(board: ProjectBoard): boolean {
 		filterWarning: board.filterWarning
 	};
 	const metaOk = writeMetaCache(meta);
-	const itemsOk = writeItemsCache(board.id, board.activeView.number, items);
-	if (available()) {
-		const prefix = `${ITEMS_CACHE_PREFIX}${board.id}:`;
-		const keep = itemsCacheKey(board.id, board.activeView.number);
-		const stale: string[] = [];
-		for (let i = 0; i < localStorage.length; i++) {
-			const key = localStorage.key(i);
-			if (key?.startsWith(prefix) && key !== keep) stale.push(key);
-		}
-		for (const key of stale) localStorage.removeItem(key);
-	}
+	const itemsKey = itemsCacheKey(board.id, board.activeView.number, board.activeView.filter);
+	const itemsOk = writeItemsCache(
+		board.id,
+		board.activeView.number,
+		board.activeView.filter,
+		items
+	);
+	dropOtherItemsCaches(board.id, itemsKey);
 	return metaOk && itemsOk;
 }
 
 /**
  * Drop every cached project. Project cache keys are per-project, so there is
  * no repo key to target; refetching one board is cheaper than stale cards.
+ * Also clears the in-memory tier and invalidates in-flight loaders.
  */
 export function clearProjectBoardCache(): void {
+	cacheEpoch += 1;
+	itemsGeneration += 1;
+	metaMemory.clear();
+	itemsMemory.clear();
+	metaInflight.clear();
+	itemsInflight.clear();
 	if (!available()) return;
 	const keys: string[] = [];
 	for (let i = 0; i < localStorage.length; i++) {
@@ -507,6 +721,21 @@ export function clearProjectBoardCache(): void {
 		) {
 			keys.push(key);
 		}
+	}
+	for (const key of keys) localStorage.removeItem(key);
+}
+
+/** Sign-out must also forget which projects were listed for this repository. */
+export function clearProjectListingCache(): void {
+	cacheEpoch += 1;
+	listingMemory.clear();
+	listingInflight.clear();
+	listingRevalidating.clear();
+	if (!available()) return;
+	const keys: string[] = [];
+	for (let i = 0; i < localStorage.length; i++) {
+		const key = localStorage.key(i);
+		if (key?.startsWith(LISTING_CACHE_PREFIX)) keys.push(key);
 	}
 	for (const key of keys) localStorage.removeItem(key);
 }
@@ -552,8 +781,7 @@ function repositoryMissing(owner: string, repo: string): GithubError {
 	);
 }
 
-/** Projects linked to the repository. Requires `read:project` or `project`. */
-export async function loadRepoProjects(owner: string, repo: string): Promise<ProjectListing> {
+async function fetchRepoProjects(owner: string, repo: string): Promise<ProjectListing> {
 	const data = await gql<RepoProjectsData>(REPO_PROJECTS_QUERY, { owner, repo });
 	if (!data.repository) throw repositoryMissing(owner, repo);
 	const projects = (data.repository.projectsV2?.nodes ?? []).slice();
@@ -562,6 +790,64 @@ export async function loadRepoProjects(owner: string, repo: string): Promise<Pro
 		return b.updatedAt.localeCompare(a.updatedAt);
 	});
 	return { repositoryId: data.repository.id, projects };
+}
+
+/** Refresh a stale listing without delaying the board that is opening now. */
+function revalidateListing(owner: string, repo: string, staleStoredAt: number): void {
+	const key = listingCacheKey(owner, repo);
+	if (listingRevalidating.has(key) || listingInflight.has(key)) return;
+	listingRevalidating.add(key);
+	const epoch = cacheEpoch;
+	void fetchRepoProjects(owner, repo)
+		.then((listing) => {
+			// A foreground refresh may have written newer data while this ran.
+			const current = readListingEntry(owner, repo);
+			if (current && current.storedAt > staleStoredAt) return;
+			writeListingCache(owner, repo, listing, epoch);
+		})
+		.catch(() => {
+			// Keep the saved listing; the board itself reports network problems.
+		})
+		.finally(() => {
+			listingRevalidating.delete(key);
+		});
+}
+
+/**
+ * Projects linked to the repository. Requires `read:project` or `project`.
+ * The listing changes far less often than board items, so a saved copy is
+ * reused for up to a week; `refresh` bypasses it. A stale non-empty listing is
+ * served immediately and refreshed in the background; an empty stale listing
+ * waits for the network so a newly linked project is not hidden.
+ */
+export async function loadRepoProjects(
+	owner: string,
+	repo: string,
+	options: { refresh?: boolean } = {}
+): Promise<ProjectListing> {
+	const key = listingCacheKey(owner, repo);
+	if (!options.refresh) {
+		const cached = readListingEntry(owner, repo);
+		if (cached) {
+			if (cached.fresh || cached.data.projects.length > 0) {
+				if (!cached.fresh) revalidateListing(owner, repo, cached.storedAt);
+				return cached.data;
+			}
+		}
+		const pending = listingInflight.get(key);
+		if (pending) return pending;
+	}
+	const epoch = cacheEpoch;
+	const promise = fetchRepoProjects(owner, repo).then((listing) => {
+		writeListingCache(owner, repo, listing, epoch);
+		return listing;
+	});
+	if (!options.refresh) listingInflight.set(key, promise);
+	try {
+		return await promise;
+	} finally {
+		if (listingInflight.get(key) === promise) listingInflight.delete(key);
+	}
 }
 
 interface GqlProjectFieldNode {
@@ -725,8 +1011,9 @@ function mapView(node: GqlProjectViewNode): ProjectView {
 
 async function fetchProjectMeta(
 	projectId: string,
-	options: { progress?: (message: string) => void } = {}
+	options: { progress?: (message: string) => void; epoch?: number } = {}
 ): Promise<ProjectMeta> {
+	const epoch = options.epoch ?? cacheEpoch;
 	options.progress?.('Loading project views…');
 	const data = await gql<ProjectMetaData>(PROJECT_META_QUERY, { projectId });
 	const node = data.node;
@@ -757,7 +1044,7 @@ async function fetchProjectMeta(
 		fetchedAt: new Date().toISOString(),
 		fromCache: false
 	};
-	writeMetaCache(meta);
+	writeMetaCache(meta, epoch);
 	return meta;
 }
 
@@ -766,10 +1053,19 @@ export async function loadProjectMeta(
 	options: { refresh?: boolean; progress?: (message: string) => void } = {}
 ): Promise<ProjectMeta> {
 	if (!options.refresh) {
-		const cached = readMetaCache(projectId);
-		if (cached) return cached;
+		const cached = readMetaEntry(projectId);
+		if (cached?.fresh) return { ...cached.data, fromCache: true };
+		const pending = metaInflight.get(projectId);
+		if (pending) return pending;
 	}
-	return fetchProjectMeta(projectId, options);
+	const epoch = cacheEpoch;
+	const promise = fetchProjectMeta(projectId, { progress: options.progress, epoch });
+	if (!options.refresh) metaInflight.set(projectId, promise);
+	try {
+		return await promise;
+	} finally {
+		if (metaInflight.get(projectId) === promise) metaInflight.delete(projectId);
+	}
 }
 
 interface GqlFieldValue {
@@ -1149,17 +1445,19 @@ async function fetchItems(
 	};
 }
 
-export async function loadProjectItems(
+async function fetchItemsForView(
 	projectId: string,
 	owner: string,
 	repo: string,
 	view: ProjectView,
-	options: { refresh?: boolean; progress?: (message: string) => void } = {}
+	options: { progress?: (message: string) => void; epoch?: number } = {}
 ): Promise<ProjectItems> {
-	if (!options.refresh) {
-		const cached = readItemsCache(projectId, view.number);
-		if (cached) return cached;
-	}
+	const epoch = options.epoch ?? cacheEpoch;
+	const generation = itemsGeneration;
+	const persist = (items: ProjectItems): void => {
+		if (generation !== itemsGeneration) return;
+		writeItemsCache(projectId, view.number, view.filter, items, epoch);
+	};
 	try {
 		const result = await fetchItems(
 			projectId,
@@ -1174,7 +1472,7 @@ export async function loadProjectItems(
 			filterApplied: true,
 			filterWarning: null
 		};
-		writeItemsCache(projectId, view.number, items);
+		persist(items);
 		return items;
 	} catch (err) {
 		const filterRejected =
@@ -1190,34 +1488,150 @@ export async function loadProjectItems(
 			filterApplied: false,
 			filterWarning: filterWarningFor(view)
 		};
-		writeItemsCache(projectId, view.number, items);
+		persist(items);
 		return items;
 	}
 }
 
+export async function loadProjectItems(
+	projectId: string,
+	owner: string,
+	repo: string,
+	view: ProjectView,
+	options: { refresh?: boolean; progress?: (message: string) => void } = {}
+): Promise<ProjectItems> {
+	const key = itemsCacheKey(projectId, view.number, view.filter);
+	if (!options.refresh) {
+		const cached = readItemsEntry(projectId, view.number, view.filter);
+		if (cached?.fresh) return { ...cached.data, fromCache: true };
+		const pending = itemsInflight.get(key);
+		if (pending) return pending;
+	}
+	const epoch = cacheEpoch;
+	const promise = fetchItemsForView(projectId, owner, repo, view, {
+		progress: options.progress,
+		epoch
+	});
+	if (!options.refresh) itemsInflight.set(key, promise);
+	try {
+		return await promise;
+	} finally {
+		if (itemsInflight.get(key) === promise) itemsInflight.delete(key);
+	}
+}
+
+function viewFor(meta: ProjectMeta, viewNumber: number | null | undefined): ProjectView {
+	return (
+		meta.views.find((view) => view.number === viewNumber) ??
+		meta.views[0] ??
+		fallbackView(meta.fields, meta.fieldDefinitions)
+	);
+}
+
+/** A change to the filter changes which items belong to the view. */
+function sameItemsQuery(a: ProjectView, b: ProjectView): boolean {
+	return a.id === b.id && a.filter === b.filter;
+}
+
+function assembleBoard(
+	meta: ProjectMeta,
+	items: ProjectItems,
+	activeView: ProjectView,
+	stale: boolean
+): ProjectBoard {
+	return stale ? { ...meta, ...items, activeView, stale: true } : { ...meta, ...items, activeView };
+}
+
+export interface LoadProjectBoardOptions {
+	viewNumber?: number | null;
+	refresh?: boolean;
+	progress?: (message: string) => void;
+	/**
+	 * Called with a usable saved copy (meta and items) while that copy is
+	 * revalidated in the background. Lets the caller paint the board before the
+	 * network answers instead of showing a loading screen for cached data.
+	 */
+	onCached?: (board: ProjectBoard) => void;
+}
+
+/**
+ * Board data is cached in two tiers (memory + localStorage). A fresh copy is
+ * returned without touching the network; a stale copy is handed to `onCached`
+ * immediately and refreshed in the background. Only a cold cache (or a manual
+ * refresh) shows a loading state. If a background refresh fails, the saved copy
+ * stays on the board instead of being replaced by an error.
+ */
 export async function loadProjectBoard(
 	projectId: string,
 	owner: string,
 	repo: string,
-	options: {
-		viewNumber?: number | null;
-		refresh?: boolean;
-		progress?: (message: string) => void;
-	} = {}
+	options: LoadProjectBoardOptions = {}
 ): Promise<ProjectBoard> {
-	const meta = await loadProjectMeta(projectId, {
-		refresh: options.refresh,
-		progress: options.progress
-	});
-	const activeView =
-		meta.views.find((view) => view.number === options.viewNumber) ??
-		meta.views[0] ??
-		fallbackView(meta.fields, meta.fieldDefinitions);
-	const items = await loadProjectItems(projectId, owner, repo, activeView, {
-		refresh: options.refresh,
-		progress: options.progress
-	});
-	return { ...meta, ...items, activeView };
+	const refresh = options.refresh === true;
+	const progress = options.progress;
+
+	const metaEntry = refresh ? null : readMetaEntry(projectId);
+	let meta = metaEntry ? { ...metaEntry.data, fromCache: true } : null;
+	let activeView = meta ? viewFor(meta, options.viewNumber) : null;
+	const metaFresh = metaEntry?.fresh === true;
+
+	let itemsEntry =
+		!refresh && activeView ? readItemsEntry(projectId, activeView.number, activeView.filter) : null;
+	let items = itemsEntry ? { ...itemsEntry.data, fromCache: true } : null;
+	let itemsFresh = itemsEntry?.fresh === true;
+
+	if (meta && items && activeView) {
+		if (metaFresh && itemsFresh) return assembleBoard(meta, items, activeView, false);
+		options.onCached?.(assembleBoard(meta, items, activeView, false));
+	}
+
+	// Meta resolves the active view and its filter, so refresh it first when it
+	// is missing or stale. The saved board stays visible behind this request.
+	if (!meta) {
+		meta = await loadProjectMeta(projectId, { refresh, progress });
+		activeView = viewFor(meta, options.viewNumber);
+		itemsEntry = refresh ? null : readItemsEntry(projectId, activeView.number, activeView.filter);
+		items = itemsEntry ? { ...itemsEntry.data, fromCache: true } : null;
+		itemsFresh = itemsEntry?.fresh === true;
+	} else if (!metaFresh) {
+		try {
+			const freshMeta = await loadProjectMeta(projectId, { progress });
+			const previousView = activeView;
+			const nextView = viewFor(freshMeta, options.viewNumber);
+			meta = freshMeta;
+			if (!previousView || !sameItemsQuery(previousView, nextView)) {
+				// The saved items were fetched with a different filter; do not
+				// reuse them for the renamed/re-filtered view.
+				itemsEntry = refresh ? null : readItemsEntry(projectId, nextView.number, nextView.filter);
+				items = itemsEntry ? { ...itemsEntry.data, fromCache: true } : null;
+				itemsFresh = itemsEntry?.fresh === true;
+			}
+			activeView = nextView;
+		} catch (err) {
+			if (!items || !activeView) throw err;
+			// A saved board is more useful than an error screen; the view's
+			// timestamp still shows how old it is.
+			return assembleBoard(meta, items, activeView, true);
+		}
+	}
+
+	if (!meta || !activeView) {
+		throw new GithubError('unknown', 'Could not resolve a project view.');
+	}
+
+	if (!items || !itemsFresh) {
+		try {
+			items = await loadProjectItems(projectId, owner, repo, activeView, {
+				refresh,
+				progress
+			});
+		} catch (err) {
+			if (!items) throw err;
+			return assembleBoard(meta, items, activeView, true);
+		}
+	}
+
+	return assembleBoard(meta, items, activeView, false);
 }
 
 /** --- GraphQL writes --- */

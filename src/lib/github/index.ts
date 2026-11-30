@@ -36,6 +36,7 @@ export {
 	addIssueToProject,
 	clearProjectBoardCache,
 	clearProjectItemOption,
+	clearProjectListingCache,
 	createIssueInProject,
 	groupFieldForView,
 	loadProjectBoard,
