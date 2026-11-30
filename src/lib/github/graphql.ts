@@ -130,7 +130,7 @@ interface GqlReactionGroup {
 	users: { totalCount: number };
 }
 
-interface GqlPull {
+export interface GqlPull {
 	number: number;
 	title: string;
 	url: string;
@@ -152,7 +152,7 @@ interface GqlProjectItem {
 	fieldValues: { nodes: (GqlIterationValue | null)[] } | null;
 }
 
-interface GqlIssue {
+export interface GqlIssue {
 	id: string;
 	number: number;
 	title: string;
@@ -199,7 +199,7 @@ const REACTION_CONTENT: Record<string, ReactionType> = {
 	EYES: 'eyes'
 };
 
-const ISSUE_CORE = `
+export const ISSUE_CORE = `
 	id number title url state body
 	createdAt updatedAt closedAt
 	author { login }
@@ -211,7 +211,7 @@ const ISSUE_CORE = `
 	reactionGroups { content users { totalCount } }
 `;
 
-const PR_CORE = `
+export const PR_CORE = `
 	number title url state isDraft mergedAt author { login }
 `;
 
@@ -270,7 +270,7 @@ function externalsQuery(kind: 'issue' | 'pullRequest', numbers: number[]): strin
 	);
 }
 
-function mapGqlPull(node: GqlPull, owner: string, repo: string): LinkedPR {
+export function mapGqlPull(node: GqlPull, owner: string, repo: string): LinkedPR {
 	// Cross-repository means the PR lives in a different repository than the
 	// board (e.g. a fork's own PR linked to this repo's issue) — NOT GitHub's
 	// `isCrossRepository`, which merely means the PR's head branch is a fork.
@@ -318,7 +318,12 @@ function mapGqlIterations(node: GqlIssue): IterationInfo[] {
 	return out;
 }
 
-function mapGqlIssue(node: GqlIssue, inScope: boolean, owner: string, repo: string): IssueRecord {
+export function mapGqlIssue(
+	node: GqlIssue,
+	inScope: boolean,
+	owner: string,
+	repo: string
+): IssueRecord {
 	const counts: Partial<Record<ReactionType, number>> = {};
 	for (const group of node.reactionGroups ?? []) {
 		const key = REACTION_CONTENT[group.content];
