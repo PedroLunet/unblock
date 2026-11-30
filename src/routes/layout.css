@@ -30,6 +30,10 @@
 
 html {
 	--rail-width: 300px;
+	/* Height of the fixed top bar on compact screens, including the collapsed
+	   control panel's inset. The board clears it; the canvas intentionally
+	   runs underneath it like the dependency graph. */
+	--rail-topbar-height: 0px;
 	font-family: var(--font-sans);
 	font-optical-sizing: auto;
 	color-scheme: light;
@@ -43,6 +47,12 @@ html {
 @media (max-width: 1023px) {
 	html {
 		--rail-width: 264px;
+	}
+}
+
+@media (max-width: 767px), (max-height: 540px) {
+	html {
+		--rail-topbar-height: calc(max(8px, env(safe-area-inset-top, 0px)) + 63px);
 	}
 }
 

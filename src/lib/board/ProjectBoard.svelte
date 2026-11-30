@@ -987,16 +987,17 @@
 					{/if}
 					<button
 						type="button"
-						class="toolbar-action"
+						class="toolbar-action is-icon-compact"
 						disabled={refreshing}
 						aria-busy={refreshing}
+						aria-label={refreshing ? 'Refreshing project' : 'Refresh project'}
 						onclick={onrefresh}
 						title="Refetch the project from GitHub"
 					>
 						<span class="toolbar-icon" class:is-spinning={refreshing}>
 							<Icon name="refresh" size={13} />
 						</span>
-						{refreshing ? 'Refreshing…' : 'Refresh'}
+						<span class="toolbar-text">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
 					</button>
 					{#if canCreateIssues && canWriteProjects}
 						<button type="button" class="toolbar-primary" onclick={openCreateFromToolbar}>
@@ -1117,9 +1118,13 @@
 		{/if}
 
 		{#if board.activeView.layout === 'TABLE_LAYOUT'}
-			<ProjectTable {board} {items} {onissueselect} />
+			<div class="view-sheet">
+				<ProjectTable {board} {items} {onissueselect} />
+			</div>
 		{:else if board.activeView.layout === 'ROADMAP_LAYOUT'}
-			<ProjectRoadmap {board} {items} {onissueselect} />
+			<div class="view-sheet">
+				<ProjectRoadmap {board} {items} {onissueselect} />
+			</div>
 		{:else if !groupField}
 			<div class="board-state">
 				<div class="state-card">
@@ -1280,7 +1285,7 @@
 		height: 100%;
 		flex-direction: column;
 		overflow: hidden;
-		background: var(--color-canvas);
+		background: transparent;
 	}
 
 	.board-state {
@@ -1449,9 +1454,24 @@
 		font-size: 9.5px;
 	}
 
+	/*
+	 * The project header is a floating surface on the same canvas as the
+	 * dependency graph, not a page band. It borrows the legend/column frame
+	 * language so switching layouts reads as one workspace.
+	 */
 	.project-header {
+		position: relative;
 		flex: none;
-		background: var(--color-paper);
+		margin: 12px 20px 0;
+		overflow: hidden;
+		border: 1px solid color-mix(in oklab, var(--color-warm) 88%, white);
+		border-radius: 14px;
+		background: color-mix(in oklab, var(--color-paper) 92%, transparent);
+		box-shadow:
+			0 1px 2px rgb(16 16 16 / 0.04),
+			0 1px 0 rgb(255 255 255 / 0.7) inset;
+		-webkit-backdrop-filter: blur(10px);
+		backdrop-filter: blur(10px);
 	}
 
 	.project-title-row {
@@ -1459,47 +1479,49 @@
 		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
-		gap: 12px 20px;
-		padding: 14px 24px 10px;
+		gap: 8px 16px;
+		padding: 9px 12px 8px 14px;
 	}
 
 	.project-identity {
 		display: flex;
 		min-width: 0;
 		align-items: center;
-		gap: 11px;
+		gap: 8px;
 	}
 
 	.project-mark {
 		display: grid;
-		width: 36px;
-		height: 36px;
+		width: 20px;
+		height: 20px;
 		flex: none;
 		place-items: center;
-		border-radius: 10px;
-		background: var(--color-chip);
-		color: var(--color-muted);
+		color: var(--color-quiet);
 	}
 
 	.project-copy {
+		display: flex;
+		flex-wrap: wrap;
 		min-width: 0;
+		align-items: baseline;
+		gap: 2px 8px;
 	}
 
 	.project-title-line {
 		display: flex;
 		min-width: 0;
 		align-items: baseline;
-		gap: 7px;
+		gap: 6px;
 	}
 
 	.project-title {
 		margin: 0;
 		overflow: hidden;
 		color: var(--color-ink);
-		font-size: 18px;
+		font-size: 13.5px;
 		font-weight: 600;
-		letter-spacing: -0.022em;
-		line-height: 1.2;
+		letter-spacing: -0.015em;
+		line-height: 1.25;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
@@ -1529,7 +1551,7 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 6px;
-		margin: 3px 0 0;
+		margin: 0;
 		color: var(--color-quiet);
 		font-size: 10.5px;
 		line-height: 1.4;
@@ -1560,9 +1582,9 @@
 		position: relative;
 		display: flex;
 		align-items: stretch;
-		min-height: 42px;
-		padding-right: 24px;
-		border-bottom: 1px solid var(--color-line);
+		min-height: 38px;
+		padding-right: 12px;
+		border-top: 1px solid color-mix(in oklab, var(--color-line) 82%, transparent);
 	}
 
 	.view-tabs {
@@ -1571,8 +1593,8 @@
 		min-width: 0;
 		flex: 1 1 auto;
 		align-items: stretch;
-		gap: 4px;
-		padding: 0 4px 0 24px;
+		gap: 2px;
+		padding: 0 4px 0 14px;
 		overflow-x: auto;
 		scrollbar-width: none;
 	}
@@ -1584,11 +1606,11 @@
 	.view-tab {
 		position: relative;
 		display: inline-flex;
-		height: 42px;
+		height: 38px;
 		flex: none;
 		align-items: center;
 		gap: 7px;
-		padding: 0 12px;
+		padding: 0 11px;
 		border: 0;
 		border-radius: 5px 5px 0 0;
 		background: transparent;
@@ -1728,11 +1750,11 @@
 		flex: none;
 		align-items: center;
 		justify-content: flex-end;
-		gap: 14px;
+		gap: 12px;
 		min-width: 0;
 		margin-left: 8px;
-		padding-left: 20px;
-		border-left: 1px solid var(--color-line);
+		padding-left: 12px;
+		border-left: 1px solid color-mix(in oklab, var(--color-line) 82%, transparent);
 	}
 
 	.view-toolbar-meta {
@@ -1801,7 +1823,7 @@
 	.view-progress {
 		position: absolute;
 		right: 0;
-		bottom: -1px;
+		bottom: 0;
 		left: 0;
 		z-index: 4;
 		height: 2px;
@@ -1930,9 +1952,10 @@
 	}
 
 	.board-note {
-		margin: 0;
-		padding: 6px 20px;
-		border-bottom: 1px solid color-mix(in oklab, var(--color-line) 72%, transparent);
+		margin: 8px 20px 0;
+		padding: 6px 12px;
+		border: 1px solid color-mix(in oklab, var(--color-line) 72%, transparent);
+		border-radius: 10px;
 		background: color-mix(in oklab, var(--color-paper) 72%, transparent);
 		color: var(--color-quiet);
 		font-size: 10.5px;
@@ -1940,6 +1963,7 @@
 	}
 
 	.board-note.is-warning {
+		border-color: color-mix(in oklab, var(--color-alert) 20%, var(--color-line));
 		background: color-mix(in oklab, var(--color-alert) 5%, var(--color-paper));
 		color: var(--color-alert-strong);
 	}
@@ -1989,7 +2013,21 @@
 		display: flex;
 		min-height: 0;
 		flex: 1;
-		padding: 0 24px;
+		padding: 0 20px;
+	}
+
+	.view-sheet {
+		display: flex;
+		min-height: 0;
+		flex: 1;
+		margin: 12px 20px 20px;
+		overflow: hidden;
+		border: 1px solid color-mix(in oklab, var(--color-warm) 88%, white);
+		border-radius: 14px;
+		background: var(--color-paper);
+		box-shadow:
+			0 1px 2px rgb(16 16 16 / 0.04),
+			0 1px 0 rgb(255 255 255 / 0.7) inset;
 	}
 
 	.board-columns {
@@ -1999,7 +2037,7 @@
 		flex: 1;
 		align-items: stretch;
 		gap: 16px;
-		padding: 16px 0 20px;
+		padding: 14px 0 20px;
 		overflow-x: auto;
 		overflow-y: hidden;
 		overscroll-behavior-x: contain;
@@ -2017,9 +2055,9 @@
 		min-width: 312px;
 		flex-direction: column;
 		min-height: 0;
-		border: 1px solid color-mix(in oklab, var(--color-warm) 58%, transparent);
-		border-radius: 14px;
-		background: color-mix(in oklab, var(--color-canvas) 84%, var(--color-warm));
+		border: 1px solid color-mix(in oklab, var(--color-warm) 88%, white);
+		border-radius: 16px;
+		background: color-mix(in oklab, var(--color-paper) 42%, transparent);
 		scroll-snap-align: start;
 		transition:
 			border-color 140ms ease-out,
@@ -2028,30 +2066,30 @@
 
 	.board-column.is-over {
 		border-color: color-mix(in oklab, var(--color-brand) 55%, var(--color-warm));
-		background: color-mix(in oklab, var(--color-brand) 5%, var(--color-canvas));
+		background: color-mix(in oklab, var(--color-brand) 6%, var(--color-canvas));
 	}
 
 	.column-head {
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 12px 14px 10px;
+		padding: 11px 14px 9px;
 	}
 
 	.column-dot {
-		width: 8px;
-		height: 8px;
+		width: 6px;
+		height: 6px;
 		flex: none;
-		border-radius: 999px;
+		border-radius: 2px;
 		background: var(--dot);
 	}
 
 	.column-name {
 		overflow: hidden;
-		color: var(--color-ink);
-		font-size: 12.5px;
+		color: var(--color-muted);
+		font-size: 12px;
 		font-weight: 600;
-		letter-spacing: -0.008em;
+		letter-spacing: -0.005em;
 		line-height: 1.3;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -2198,24 +2236,48 @@
 	}
 
 	@media (max-width: 767px), (max-height: 540px) {
+		.project-board {
+			/* The graph runs under the fixed top bar; the board needs its
+			   project header fully visible below it. */
+			padding-top: var(--rail-topbar-height, 0px);
+		}
+
+		.project-header {
+			margin: 8px 10px 0;
+			border-radius: 12px;
+		}
+
 		.project-title-row {
-			padding: 12px 16px 8px;
+			padding: 8px 10px 7px 12px;
 		}
 
 		.project-actions {
-			width: 100%;
+			width: auto;
 		}
 
 		.project-title {
-			font-size: 16px;
+			font-size: 13px;
+		}
+
+		.project-subtitle {
+			display: none;
+		}
+
+		.toolbar-action.is-icon-compact {
+			width: 36px;
+			padding: 0;
+		}
+
+		.toolbar-action.is-icon-compact .toolbar-text {
+			display: none;
 		}
 
 		.view-bar {
-			padding-right: 16px;
+			padding-right: 10px;
 		}
 
 		.view-tabs {
-			padding: 0 16px;
+			padding: 0 10px;
 		}
 
 		.view-toolbar {
@@ -2246,20 +2308,26 @@
 		}
 
 		.board-scroll {
-			padding: 0 16px;
+			padding: 0 10px;
+		}
+
+		.view-sheet {
+			margin: 10px 10px 16px;
+			border-radius: 12px;
 		}
 
 		.board-columns {
-			padding: 14px 0 18px;
+			padding: 12px 0 16px;
 		}
 
 		.board-column {
-			width: min(312px, calc(100vw - 40px));
-			min-width: min(312px, calc(100vw - 40px));
+			width: min(312px, calc(100vw - 28px));
+			min-width: min(312px, calc(100vw - 28px));
 		}
 
 		.board-note {
-			padding-inline: 16px;
+			margin: 8px 10px 0;
+			padding-inline: 10px;
 		}
 	}
 
