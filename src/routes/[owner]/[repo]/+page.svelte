@@ -1,17 +1,19 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { SvelteURLSearchParams } from 'svelte/reactivity';
+	import { cubicOut } from 'svelte/easing';
+	import { MediaQuery, SvelteURLSearchParams } from 'svelte/reactivity';
+	import { fade } from 'svelte/transition';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { Edge } from '@xyflow/svelte';
 	import { SvelteFlowProvider } from '@xyflow/svelte';
-	import { Issue } from 'loadsv';
 	import { buildBoard, filterOptions, passesFilters } from '#lib/board/graph.ts';
 	import type { BoardModel, BoardNode } from '#lib/board/graph.ts';
 	import BoardCanvas from '#lib/board/BoardCanvas.svelte';
 	import BoardNav from '#lib/board/BoardNav.svelte';
 	import IssueDrawer from '#lib/board/IssueDrawer.svelte';
+	import LoadingState from '#lib/board/LoadingState.svelte';
 	import ProjectBoardView from '#lib/board/ProjectBoard.svelte';
 	import RefreshNotice from '#lib/board/RefreshNotice.svelte';
 	import { authFailureMessage } from '#lib/auth/messages.ts';
@@ -103,6 +105,9 @@
 
 	let view = $state<BoardView>(initialView);
 	let scope = $state<FetchScope>(initialScope);
+	// Layout switches crossfade on the canvas instead of swapping document-like
+	// pages; the rail and the surface underneath never move.
+	const viewMotion = new MediaQuery('(prefers-reduced-motion: reduce)', false);
 	let data = $state<RepoData | null>(null);
 	let loading = $state(true);
 	let refreshing = $state(false);
@@ -1211,156 +1216,167 @@
 
 	<main id="board-canvas" class="relative h-full" tabindex="-1" aria-label="Issue board">
 		{#if view === 'graph'}
-			{#key layoutRevision}
-				<SvelteFlowProvider>
-					<BoardCanvas
-						bind:this={canvas}
-						bind:nodes
-						bind:edges
-						highlightNodeId={selectedNumber}
-						onissueclick={handleIssueClick}
-						onpaneclick={closeDrawer}
+			<div
+				class="view-layer"
+				in:fade={{ duration: viewMotion.current ? 0 : 180, easing: cubicOut }}
+				out:fade={{ duration: viewMotion.current ? 0 : 110, easing: cubicOut }}
+			>
+				{#key layoutRevision}
+					<SvelteFlowProvider>
+						<BoardCanvas
+							bind:this={canvas}
+							bind:nodes
+							bind:edges
+							highlightNodeId={selectedNumber}
+							onissueclick={handleIssueClick}
+							onpaneclick={closeDrawer}
+						/>
+					</SvelteFlowProvider>
+				{/key}
+
+				{#if loading}
+					<LoadingState
+						title="Loading repository"
+						step={progress || 'Fetching issues from GitHub…'}
 					/>
-				</SvelteFlowProvider>
-			{/key}
+				{/if}
 
-			{#if loading}
-				<div class="board-loading" role="status" aria-busy="true" aria-live="polite">
-					<span class="board-loading-mark">
-						<Issue size={20} color="var(--color-muted)" />
-					</span>
-					<div class="board-loading-copy">
-						<p class="board-loading-title">Loading repository</p>
-						<p class="board-loading-step">{progress || 'Fetching issues from GitHub…'}</p>
-					</div>
-				</div>
-			{/if}
-
-			{#if error || authFailed}
-				<div class="board-alert-stack">
-					{#if error}
-						<div class="board-error" role="alert">
-							<p class="board-error-title">{errorTitle}</p>
-							<p class="board-error-copy">{error.message}</p>
-							<div class="board-error-actions">
-								{#if error.kind === 'not-found'}
-									{#if privateAccessAction}
-										<form method="GET" action={resolve('/auth/github/start')}>
-											<input type="hidden" name="next" value={cleanNext(authNext)} />
-											<input type="hidden" name="private" value="1" />
-											<button type="submit" class="board-action is-github">
-												<Icon name="github" size={13} />
-												{privateAccessLabel}
-											</button>
-										</form>
+				{#if error || authFailed}
+					<div class="board-alert-stack">
+						{#if error}
+							<div class="board-error" role="alert">
+								<p class="board-error-title">{errorTitle}</p>
+								<p class="board-error-copy">{error.message}</p>
+								<div class="board-error-actions">
+									{#if error.kind === 'not-found'}
+										{#if privateAccessAction}
+											<form method="GET" action={resolve('/auth/github/start')}>
+												<input type="hidden" name="next" value={cleanNext(authNext)} />
+												<input type="hidden" name="private" value="1" />
+												<button type="submit" class="board-action is-github">
+													<Icon name="github" size={13} />
+													{privateAccessLabel}
+												</button>
+											</form>
+										{/if}
+										<a class="board-action" href={resolve('/')}>Try another repository</a>
+									{:else}
+										{#if signInAction}
+											<form method="GET" action={resolve('/auth/github/start')}>
+												<input type="hidden" name="next" value={cleanNext(authNext)} />
+												<button type="submit" class="board-action is-github">
+													<Icon name="github" size={13} />
+													{signInLabel}
+												</button>
+											</form>
+										{/if}
+										<button type="button" class="board-action" onclick={retry}>Retry</button>
 									{/if}
-									<a class="board-action" href={resolve('/')}>Try another repository</a>
-								{:else}
-									{#if signInAction}
-										<form method="GET" action={resolve('/auth/github/start')}>
-											<input type="hidden" name="next" value={cleanNext(authNext)} />
-											<button type="submit" class="board-action is-github">
-												<Icon name="github" size={13} />
-												{signInLabel}
-											</button>
-										</form>
+									{#if error.retry === 'refresh'}
+										<button type="button" class="board-action" onclick={() => (error = null)}>
+											Dismiss
+										</button>
 									{/if}
-									<button type="button" class="board-action" onclick={retry}>Retry</button>
-								{/if}
-								{#if error.retry === 'refresh'}
-									<button type="button" class="board-action" onclick={() => (error = null)}>
-										Dismiss
-									</button>
-								{/if}
+								</div>
 							</div>
-						</div>
-					{/if}
+						{/if}
 
-					{#if authFailed}
-						{@render authFailureNotice()}
-					{/if}
-				</div>
-			{/if}
-
-			{#if !loading && !error && counts && counts.issues === 0}
-				<div class="board-empty">
-					<div class="board-empty-card">
-						<p class="board-empty-title">
-							{filtersActive ? 'No issues match this view.' : 'No issues in this repository.'}
-						</p>
-						<p class="board-empty-copy">
-							{#if filtersActive}
-								The current filters hide every issue on the board.
-							{:else if scope === 'open'}
-								This repository has no open issues. It may still have closed ones.
-							{:else}
-								GitHub returned no issues for this repository.
-							{/if}
-						</p>
-						{#if filtersActive}
-							<button type="button" class="board-action is-primary" onclick={clearFilters}>
-								Clear filters
-							</button>
-						{:else if scope === 'open'}
-							<button
-								type="button"
-								class="board-action is-primary"
-								onclick={() => changeScope('all')}
-							>
-								Show all issues
-							</button>
-						{:else}
-							<button type="button" class="board-action is-primary" onclick={() => void refresh()}>
-								Refresh board
-							</button>
+						{#if authFailed}
+							{@render authFailureNotice()}
 						{/if}
 					</div>
-				</div>
-			{/if}
+				{/if}
 
-			<div class="board-notice-stack">
-				<RefreshNotice
-					{refreshing}
-					{progress}
-					diff={refreshNotice?.diff ?? null}
-					checkedAt={refreshNotice?.checkedAt ?? null}
-					note={refreshNotice?.note ?? null}
-					ondismiss={() => (refreshNotice = null)}
-				/>
+				{#if !loading && !error && counts && counts.issues === 0}
+					<div class="board-empty">
+						<div class="board-empty-card">
+							<p class="board-empty-title">
+								{filtersActive ? 'No issues match this view.' : 'No issues in this repository.'}
+							</p>
+							<p class="board-empty-copy">
+								{#if filtersActive}
+									The current filters hide every issue on the board.
+								{:else if scope === 'open'}
+									This repository has no open issues. It may still have closed ones.
+								{:else}
+									GitHub returned no issues for this repository.
+								{/if}
+							</p>
+							{#if filtersActive}
+								<button type="button" class="board-action is-primary" onclick={clearFilters}>
+									Clear filters
+								</button>
+							{:else if scope === 'open'}
+								<button
+									type="button"
+									class="board-action is-primary"
+									onclick={() => changeScope('all')}
+								>
+									Show all issues
+								</button>
+							{:else}
+								<button
+									type="button"
+									class="board-action is-primary"
+									onclick={() => void refresh()}
+								>
+									Refresh board
+								</button>
+							{/if}
+						</div>
+					</div>
+				{/if}
+
+				<div class="board-notice-stack">
+					<RefreshNotice
+						{refreshing}
+						{progress}
+						diff={refreshNotice?.diff ?? null}
+						checkedAt={refreshNotice?.checkedAt ?? null}
+						note={refreshNotice?.note ?? null}
+						ondismiss={() => (refreshNotice = null)}
+					/>
+				</div>
 			</div>
 		{:else}
-			<ProjectBoardView
-				{owner}
-				{repo}
-				{projects}
-				board={projectBoard}
-				{selectedProjectId}
-				activeViewNumber={projectViewNumber}
-				loading={projectsLoading || boardLoading}
-				refreshing={boardRefreshing}
-				progress={boardProgress}
-				error={boardError}
-				configured={session.configured}
-				signedIn={session.user !== null}
-				canReadProjects={boardAccess}
-				canWriteProjects={canWriteBoard}
-				{canCreateIssues}
-				{authNext}
-				issues={boardCardIssues}
-				allIssues={boardDialogIssues}
-				onprojectchange={changeProject}
-				onviewchange={changeProjectView}
-				onreorderviews={reorderProjectViews}
-				onretry={retryBoard}
-				onrefresh={refreshBoard}
-				onissueselect={handleIssueClick}
-				onmove={moveBoardItem}
-				oncreate={createOnBoard}
-				onadd={addExistingToBoard}
-			/>
-			{#if authFailed}
-				<div class="board-alert-stack">{@render authFailureNotice()}</div>
-			{/if}
+			<div
+				class="view-layer"
+				in:fade={{ duration: viewMotion.current ? 0 : 180, easing: cubicOut }}
+				out:fade={{ duration: viewMotion.current ? 0 : 110, easing: cubicOut }}
+			>
+				<ProjectBoardView
+					{owner}
+					{repo}
+					{projects}
+					board={projectBoard}
+					{selectedProjectId}
+					activeViewNumber={projectViewNumber}
+					loading={projectsLoading || boardLoading}
+					refreshing={boardRefreshing}
+					progress={boardProgress}
+					error={boardError}
+					configured={session.configured}
+					signedIn={session.user !== null}
+					canReadProjects={boardAccess}
+					canWriteProjects={canWriteBoard}
+					{canCreateIssues}
+					{authNext}
+					issues={boardCardIssues}
+					allIssues={boardDialogIssues}
+					onprojectchange={changeProject}
+					onviewchange={changeProjectView}
+					onreorderviews={reorderProjectViews}
+					onretry={retryBoard}
+					onrefresh={refreshBoard}
+					onissueselect={handleIssueClick}
+					onmove={moveBoardItem}
+					oncreate={createOnBoard}
+					onadd={addExistingToBoard}
+				/>
+				{#if authFailed}
+					<div class="board-alert-stack">{@render authFailureNotice()}</div>
+				{/if}
+			</div>
 		{/if}
 	</main>
 
@@ -1386,6 +1402,14 @@
 		overflow: hidden;
 		background: var(--color-canvas);
 		transition: padding-left 280ms cubic-bezier(0.32, 0.72, 0, 1);
+	}
+
+	/* Both layouts fill the same canvas layer, so switching layouts is a
+	   crossfade over one workspace instead of a page swap. */
+	.view-layer {
+		position: absolute;
+		inset: 0;
+		overflow: hidden;
 	}
 
 	/* The rail is a real column, not an overlay. */
@@ -1417,47 +1441,6 @@
 
 	.board-notice-stack > :global(*) {
 		pointer-events: auto;
-	}
-
-	.board-loading {
-		position: absolute;
-		inset: 0;
-		z-index: 20;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 14px;
-		padding: 24px;
-		background: color-mix(in oklab, var(--color-canvas) 78%, transparent);
-		-webkit-backdrop-filter: blur(3px);
-		backdrop-filter: blur(3px);
-	}
-
-	.board-loading-mark {
-		display: grid;
-		place-items: center;
-		color: var(--color-muted);
-	}
-
-	.board-loading-copy {
-		text-align: center;
-	}
-
-	.board-loading-title {
-		margin: 0;
-		color: var(--color-ink);
-		font-size: 13px;
-		font-weight: 600;
-		line-height: 1.3;
-	}
-
-	.board-loading-step {
-		max-width: 34ch;
-		margin: 3px 0 0;
-		color: var(--color-muted);
-		font-size: 12px;
-		line-height: 1.45;
 	}
 
 	.board-alert-stack {
