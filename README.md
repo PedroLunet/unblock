@@ -89,6 +89,9 @@ on the board, and the canvas is only rebuilt when something actually changed.
 The full payload stays in localStorage for an hour. A separate compact,
 body-free snapshot is kept next to it so a refresh can diff against the board
 without storing a second full payload; it is cleared with the cache on sign-out.
+Project boards use the same one-hour freshness window, but a saved board is
+painted first and revalidated behind it instead of returning to a loading
+screen.
 If the refresh fails, the current board is kept and the error is shown with a
 retry.
 
@@ -169,6 +172,15 @@ and the last project/view is remembered per repository.
 - **Project fields** in the drawer list every single-select field on the item and
   update them through `updateProjectV2ItemFieldValue` /
   `clearProjectV2ItemFieldValue`.
+- **Saved boards open instantly.** Project metadata and items are cached in
+  memory and localStorage. A board younger than an hour is used as-is; an older
+  one paints immediately and refreshes in the background (a thin sweep in the
+  view bar), keeping the saved copy if GitHub is unreachable. The project
+  listing is cached separately, and a stale listing refreshes in the
+  background. Hovering or focusing a view tab warms it, and the dependency
+  graph warms the saved board in idle time for repositories already used, so
+  **Layout → Board** is usually a cache hit rather than three network round
+  trips.
 - **Refresh** bypasses the one-hour cache for the project metadata and active
   view. Moves, additions, removals and issue edits rewrite the active view cache
   and invalidate the other views' item caches.
@@ -182,7 +194,8 @@ Project boards need GitHub sign-in. Viewing needs `read:project`; moving cards,
 creating/adding issues and setting fields need the write `project` scope. The
 view offers **Enable board editing** when the session is read-only; the account
 drawer shows the same access. Project data is never written to unblock's own
-storage beyond the local one-hour cache; GitHub remains the source of truth.
+storage beyond the browser's local cache (one hour fresh, up to a week as an
+offline fallback); GitHub remains the source of truth.
 
 ## Dependency data
 
