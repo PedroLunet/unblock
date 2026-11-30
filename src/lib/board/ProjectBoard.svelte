@@ -1,0 +1,2353 @@
+<script lang="ts">
+	import { onDestroy, tick } from 'svelte';
+	import { cubicOut } from 'svelte/easing';
+	import { MediaQuery } from 'svelte/reactivity';
+	import { fade, fly } from 'svelte/transition';
+	import { resolve } from '$app/paths';
+	import { groupFieldForView, uniqueIterations, primaryIteration } from '#lib/github';
+	import type {
+		IssueRecord,
+		ProjectBoard,
+		ProjectField,
+		ProjectFieldOption,
+		ProjectItemRecord,
+		ProjectSummary,
+		ProjectView
+	} from '#lib/github';
+	import { Issue } from 'loadsv';
+	import Icon from '#lib/ui/Icon.svelte';
+	import CreateIssueDialog from './CreateIssueDialog.svelte';
+	import IssueCard from './IssueCard.svelte';
+	import ProjectRoadmap from './ProjectRoadmap.svelte';
+	import ProjectTable from './ProjectTable.svelte';
+
+	interface Props {
+		owner: string;
+		repo: string;
+		projects: ProjectSummary[];
+		board: ProjectBoard | null;
+		selectedProjectId: string;
+		/** Selected tab, which may differ while a new view is loading. */
+		activeViewNumber: number | null;
+		loading: boolean;
+		refreshing: boolean;
+		progress: string;
+		error: string | null;
+		configured: boolean;
+		signedIn: boolean;
+		canReadProjects: boolean;
+		canWriteProjects: boolean;
+		canCreateIssues: boolean;
+		authNext: string;
+		/** Board items merged with the richer repository issue records. */
+		issues: IssueRecord[];
+		/** Every loaded repository issue (for the "add existing" search). */
+		allIssues: IssueRecord[];
+		onprojectchange: (projectId: string) => void;
+		onviewchange: (viewNumber: number) => void;
+		onreorderviews: (order: number[]) => void;
+		onretry: () => void;
+		onrefresh: () => void;
+		onissueselect: (issueNumber: number) => void;
+		onmove: (
+			item: ProjectItemRecord,
+			field: ProjectField,
+			option: ProjectFieldOption | null
+		) => Promise<void>;
+		oncreate: (input: { title: string; body: string; optionId: string | null }) => Promise<void>;
+		onadd: (issueNumber: number, optionId: string | null) => Promise<void>;
+	}
+
+	let {
+		owner,
+		repo,
+		projects,
+		board,
+		selectedProjectId,
+		activeViewNumber,
+		loading,
+		refreshing,
+		progress,
+		error,
+		configured,
+		signedIn,
+		canReadProjects,
+		canWriteProjects,
+		canCreateIssues,
+		authNext,
+		issues,
+		allIssues,
+		onprojectchange,
+		onviewchange,
+		onreorderviews,
+		onretry,
+		onrefresh,
+		onissueselect,
+		onmove,
+		oncreate,
+		onadd
+	}: Props = $props();
+
+	const OPTION_COLOR: Record<string, string> = {
+		GRAY: '#8b949e',
+		BLUE: '#6172ff',
+		GREEN: '#078657',
+		YELLOW: '#c69009',
+		ORANGE: '#c2410c',
+		RED: '#d92d30',
+		PINK: '#d64b8a',
+		PURPLE: '#8250df'
+	};
+
+	interface Column {
+		key: string;
+		name: string;
+		color: string;
+		option: ProjectFieldOption | null;
+		items: ProjectItemRecord[];
+	}
+
+	interface CardPointer {
+		item: ProjectItemRecord;
+		issue: IssueRecord;
+		pointerId: number;
+		pointerType: string;
+		startX: number;
+		startY: number;
+		grabX: number;
+		grabY: number;
+		originX: number;
+		originY: number;
+		/** Where the ghost paints on its first frame: under the pointer, not the grab point. */
+		liftX: number;
+		liftY: number;
+		width: number;
+	}
+
+	interface TabPointer {
+		view: ProjectView;
+		pointerId: number;
+		startX: number;
+		startY: number;
+		grabX: number;
+		grabY: number;
+		originX: number;
+		originY: number;
+		liftX: number;
+		liftY: number;
+		width: number;
+		height: number;
+	}
+
+	let suppressClick = false;
+	let suppressClickTimer: number | null = null;
+	let dragOverKey = $state<string | null>(null);
+	let movingItemId = $state<string | null>(null);
+	let arrivingItemId = $state<string | null>(null);
+	let arrivalTimer: number | null = null;
+	let moveError = $state<string | null>(null);
+	let dialogOpen = $state(false);
+	let dialogOptionId = $state<string | null>(null);
+	let dialogColumnName = $state('');
+	const motion = new MediaQuery('(prefers-reduced-motion: reduce)', false);
+
+	let columnsEl = $state<HTMLElement | null>(null);
+	let cardGhostEl = $state<HTMLElement | null>(null);
+	let cardDrag = $state<CardPointer | null>(null);
+	let cardPending: CardPointer | null = null;
+	let cardScrollTimer: number | null = null;
+	let ghostClearTimer: number | null = null;
+	let lastCardPoint = { x: 0, y: 0 };
+
+	let tabsEl = $state<HTMLElement | null>(null);
+	let tabGhostEl = $state<HTMLElement | null>(null);
+	let tabDrag = $state<TabPointer | null>(null);
+	let tabPending: TabPointer | null = null;
+	let tabInsertX = $state<number | null>(null);
+	let tabDropIndex = 0;
+	let suppressTabClick = false;
+	let suppressTabClickTimer: number | null = null;
+	let tabScrollTimer: number | null = null;
+	let tabClearTimer: number | null = null;
+	let lastTabX = 0;
+
+	let tabIndicatorX = $state(0);
+	let tabIndicatorWidth = $state(0);
+	let tabIndicatorReady = $state(false);
+
+	let activeView = $derived(board?.activeView ?? null);
+	let selectedViewNumber = $derived(activeViewNumber ?? activeView?.number ?? null);
+	let isViewSwitching = $derived(
+		!!board && activeViewNumber !== null && activeViewNumber !== board.activeView.number
+	);
+	let liveStatus = $derived.by(() => {
+		if (movingItemId) return 'Moving card on GitHub…';
+		if (!isViewSwitching) return '';
+		const name = board?.views.find((view) => view.number === selectedViewNumber)?.name ?? 'view';
+		return `Loading ${name}…`;
+	});
+	let hiddenItems = $derived(
+		board ? board.skippedDrafts + board.skippedPullRequests + board.skippedRedacted : 0
+	);
+	let hiddenCopy = $derived.by(() => {
+		const source = board;
+		if (!source) return '';
+		const parts: string[] = [];
+		if (source.skippedDrafts > 0) {
+			parts.push(
+				`${source.skippedDrafts} draft ${source.skippedDrafts === 1 ? 'item is' : 'items are'} not shown`
+			);
+		}
+		if (source.skippedPullRequests > 0) {
+			parts.push(
+				`${source.skippedPullRequests} pull ${source.skippedPullRequests === 1 ? 'request is' : 'requests are'} not shown`
+			);
+		}
+		if (source.skippedRedacted > 0) {
+			parts.push(
+				`${source.skippedRedacted} redacted ${source.skippedRedacted === 1 ? 'item is' : 'items are'} not shown`
+			);
+		}
+		return parts.length > 0 ? `${parts.join('. ')}. Only issues can be edited from unblock.` : '';
+	});
+	let groupField = $derived(board ? groupFieldForView(board.fields, activeView) : null);
+	let issueLookup = $derived.by(() => {
+		const map: Record<number, IssueRecord> = {};
+		for (const issue of [...allIssues, ...issues]) map[issue.number] = issue;
+		return map;
+	});
+	let items = $derived((board?.items ?? []).filter((item) => item.issue !== null));
+	let columns = $derived.by((): Column[] => {
+		if (!board || !groupField) return [];
+		const known = new Set(groupField.options.map((option) => option.id));
+		const columns: Column[] = groupField.options.map((option) => ({
+			key: option.id,
+			name: option.name,
+			color: OPTION_COLOR[option.color] ?? OPTION_COLOR.GRAY,
+			option,
+			items: []
+		}));
+		const none: Column = {
+			key: 'none',
+			name: `No ${groupField.name.toLowerCase()}`,
+			color: OPTION_COLOR.GRAY,
+			option: null,
+			items: []
+		};
+		for (const item of items) {
+			const optionId = item.fields[groupField.id]?.optionId;
+			const column =
+				optionId && known.has(optionId) ? columns.find((entry) => entry.key === optionId) : none;
+			column?.items.push(item);
+		}
+		return [...columns, none];
+	});
+	let visibleCount = $derived(items.length);
+	let issueTotal = $derived(
+		board
+			? Math.max(
+					0,
+					board.totalItems - board.skippedDrafts - board.skippedPullRequests - board.skippedRedacted
+				)
+			: 0
+	);
+
+	function measureTabIndicator(): void {
+		const strip = tabsEl;
+		if (!strip) {
+			tabIndicatorReady = false;
+			return;
+		}
+		const active = strip.querySelector<HTMLElement>('.view-tab.is-active');
+		if (!active) {
+			tabIndicatorReady = false;
+			return;
+		}
+		tabIndicatorX = active.offsetLeft;
+		tabIndicatorWidth = active.offsetWidth;
+		tabIndicatorReady = true;
+	}
+
+	// The active underline is one element that slides between tabs instead of
+	// switching on per tab, so a view change reads as one motion.
+	$effect(() => {
+		const strip = tabsEl;
+		const active = selectedViewNumber;
+		const signature = board?.views.map((view) => `${view.id}:${view.name}`).join('|') ?? '';
+		if (!strip || active === null || signature === '') {
+			tabIndicatorReady = false;
+			return;
+		}
+		// Effects run after the DOM update, so the active class and layout are
+		// already in place; measuring directly avoids an uncancellable microtask.
+		measureTabIndicator();
+	});
+
+	$effect(() => {
+		if (!tabsEl || typeof window === 'undefined') return;
+		const onResize = (): void => measureTabIndicator();
+		window.addEventListener('resize', onResize);
+		void document.fonts?.ready.then(onResize);
+		return () => window.removeEventListener('resize', onResize);
+	});
+
+	function issueFor(item: ProjectItemRecord): IssueRecord {
+		if (!item.issue) {
+			throw new Error('Project item has no issue');
+		}
+		return issueLookup[item.issue.number] ?? item.issue;
+	}
+
+	function openBlockers(issue: IssueRecord): number {
+		return issue.blockedBy.filter((ref) => issueLookup[ref.number]?.state === 'open').length;
+	}
+
+	function resolvedBlockers(issue: IssueRecord): number {
+		return issue.blockedBy.filter((ref) => issueLookup[ref.number]?.state === 'closed').length;
+	}
+
+	function iterationInfo(issue: IssueRecord) {
+		const unique = uniqueIterations(issue.iterations);
+		return {
+			iteration: primaryIteration(issue.iterations),
+			count: unique.length,
+			show: true
+		};
+	}
+
+	function openIssue(issue: IssueRecord): void {
+		if (cardDrag || suppressClick) return;
+		onissueselect(issue.number);
+	}
+
+	function handleCardKeydown(event: KeyboardEvent, issue: IssueRecord): void {
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		openIssue(issue);
+	}
+
+	/* --- card drag: pointer tracks 1:1, release flies into the column --- */
+
+	function startCardPointer(event: PointerEvent, item: ProjectItemRecord): void {
+		if (!canWriteProjects || movingItemId !== null) return;
+		if (cardDrag || cardPending || tabDrag || tabPending) return;
+		// Touch swipes pan the board; touch users move cards through the drawer,
+		// so a scroll can never change a column by accident.
+		if (event.pointerType === 'touch') return;
+		if (event.pointerType === 'mouse' && event.button !== 0) return;
+		const issue = issueFor(item);
+		const card = event.currentTarget as HTMLElement;
+		const rect = card.getBoundingClientRect();
+		cardPending = {
+			item,
+			issue,
+			pointerId: event.pointerId,
+			pointerType: event.pointerType,
+			startX: event.clientX,
+			startY: event.clientY,
+			grabX: event.clientX - rect.left,
+			grabY: event.clientY - rect.top,
+			originX: rect.left,
+			originY: rect.top,
+			liftX: rect.left,
+			liftY: rect.top,
+			width: rect.width
+		};
+		cleanupCardListeners();
+		window.addEventListener('pointermove', onCardPointerMove, { passive: false });
+		window.addEventListener('pointerup', onCardPointerUp);
+		window.addEventListener('pointercancel', onCardPointerCancel);
+	}
+
+	function autoScrollBoard(clientX: number, clientY: number, columnEl: HTMLElement | null): void {
+		const strip = columnsEl;
+		if (strip) {
+			const rect = strip.getBoundingClientRect();
+			if (clientX < rect.left + 54) strip.scrollLeft -= 16;
+			else if (clientX > rect.right - 54) strip.scrollLeft += 16;
+		}
+		const scroller = columnEl?.querySelector<HTMLElement>('.column-cards');
+		if (scroller) {
+			const rect = scroller.getBoundingClientRect();
+			if (clientY < rect.top + 42) scroller.scrollTop -= 12;
+			else if (clientY > rect.bottom - 42) scroller.scrollTop += 12;
+		}
+	}
+
+	function onCardPointerMove(event: PointerEvent): void {
+		const pending = cardPending;
+		if (!pending || event.pointerId !== pending.pointerId) return;
+		lastCardPoint = { x: event.clientX, y: event.clientY };
+		if (!cardDrag) {
+			const dx = event.clientX - pending.startX;
+			const dy = event.clientY - pending.startY;
+			if (Math.hypot(dx, dy) < 7) return;
+			// A near-vertical pen stroke should scroll, not pick the card up.
+			if (pending.pointerType !== 'mouse' && Math.abs(dx) < Math.abs(dy) * 1.15) return;
+			cardDrag = {
+				...pending,
+				liftX: event.clientX - pending.grabX,
+				liftY: event.clientY - pending.grabY
+			};
+			dragOverKey = null;
+			moveError = null;
+			document.documentElement.classList.add('card-dragging');
+			startCardAutoScroll();
+		}
+		event.preventDefault();
+		if (cardGhostEl && cardDrag) {
+			cardGhostEl.style.transform = `translate3d(${event.clientX - cardDrag.grabX}px, ${event.clientY - cardDrag.grabY}px, 0) scale(1.015)`;
+		}
+		const columnEl = document
+			.elementFromPoint(event.clientX, event.clientY)
+			?.closest<HTMLElement>('[data-column-key]');
+		const key = columnEl?.getAttribute('data-column-key') ?? null;
+		if (key !== dragOverKey) dragOverKey = key;
+		autoScrollBoard(event.clientX, event.clientY, columnEl ?? null);
+	}
+
+	function startCardAutoScroll(): void {
+		if (cardScrollTimer !== null) return;
+		cardScrollTimer = window.setInterval(() => {
+			if (!cardDrag || !cardPending) return;
+			const columnEl = document
+				.elementFromPoint(lastCardPoint.x, lastCardPoint.y)
+				?.closest<HTMLElement>('[data-column-key]');
+			const key = columnEl?.getAttribute('data-column-key') ?? null;
+			if (key !== dragOverKey) dragOverKey = key;
+			autoScrollBoard(lastCardPoint.x, lastCardPoint.y, columnEl ?? null);
+		}, 16);
+	}
+
+	async function flyCardGhost(drag: CardPointer, target: Column | null): Promise<void> {
+		const ghost = cardGhostEl;
+		let destination = `translate3d(${drag.originX}px, ${drag.originY}px, 0) scale(1)`;
+		if (target && columnsEl) {
+			// The parent updates the board before GitHub answers, so after a tick
+			// the landed card exists. Flying to that exact slot makes the ghost
+			// dissolve into the card instead of dropping at the column top.
+			await tick();
+			const landed = Array.from(columnsEl.querySelectorAll<HTMLElement>('[data-item-id]')).find(
+				(element) => element.dataset.itemId === drag.item.id
+			);
+			let landedRect = landed?.getBoundingClientRect();
+			if (landed && landedRect) {
+				// A long column can put the landed card below the fold. Reveal it
+				// first so the ghost never flies over the column chrome.
+				const scroller = landed.closest<HTMLElement>('.column-cards');
+				const scrollerRect = scroller?.getBoundingClientRect();
+				if (scroller && scrollerRect) {
+					const top = scrollerRect.top + 6;
+					if (landedRect.top < top || landedRect.bottom > scrollerRect.bottom - 6) {
+						scroller.scrollTop += landedRect.top - top;
+						landedRect = landed.getBoundingClientRect();
+					}
+				}
+			}
+			if (landedRect) {
+				destination = `translate3d(${landedRect.left}px, ${landedRect.top}px, 0) scale(1)`;
+			} else {
+				const columnEl = Array.from(
+					columnsEl.querySelectorAll<HTMLElement>('[data-column-key]')
+				).find((element) => element.dataset.columnKey === target.key);
+				const scroller = columnEl?.querySelector<HTMLElement>('.column-cards');
+				if (scroller) {
+					const rect = scroller.getBoundingClientRect();
+					const x = rect.left + Math.max(0, (rect.width - drag.width) / 2);
+					const y = rect.top + 12;
+					destination = `translate3d(${x}px, ${y}px, 0) scale(0.98)`;
+				}
+			}
+		}
+		if (!ghost || motion.current) {
+			if (cardDrag === drag) cardDrag = null;
+			return;
+		}
+		const current =
+			ghost.style.transform || `translate3d(${drag.liftX}px, ${drag.liftY}px, 0) scale(1.015)`;
+		const clear = (): void => {
+			if (cardDrag === drag) cardDrag = null;
+		};
+		if (typeof ghost.animate === 'function') {
+			const animation = ghost.animate(
+				[
+					{ transform: current, opacity: 1 },
+					{ transform: destination, opacity: 0 }
+				],
+				{ duration: 180, easing: 'cubic-bezier(0.23, 1, 0.32, 1)', fill: 'forwards' }
+			);
+			animation.onfinish = clear;
+			if (ghostClearTimer !== null) window.clearTimeout(ghostClearTimer);
+			ghostClearTimer = window.setTimeout(() => {
+				ghostClearTimer = null;
+				clear();
+			}, 220);
+		} else {
+			clear();
+		}
+	}
+
+	function finishCardPointer(event: PointerEvent): void {
+		const pending = cardPending;
+		if (!pending || event.pointerId !== pending.pointerId) return;
+		const drag = cardDrag;
+		const targetKey = dragOverKey;
+		cleanupCardListeners();
+		document.documentElement.classList.remove('card-dragging');
+		cardPending = null;
+		dragOverKey = null;
+		if (!drag) return;
+		event.preventDefault();
+		suppressClick = true;
+		if (suppressClickTimer !== null) window.clearTimeout(suppressClickTimer);
+		suppressClickTimer = window.setTimeout(() => {
+			suppressClickTimer = null;
+			suppressClick = false;
+		}, 260);
+		const target = targetKey ? (columns.find((column) => column.key === targetKey) ?? null) : null;
+		let moving = false;
+		if (target && groupField) {
+			const current = drag.item.fields[groupField.id]?.optionId ?? null;
+			if (current !== (target.option?.id ?? null)) {
+				moving = true;
+				void moveItem(drag.item, target.option);
+			}
+		}
+		void flyCardGhost(drag, moving ? target : null);
+	}
+
+	function cancelCardPointer(event: PointerEvent): void {
+		if (cardPending && event.pointerId !== cardPending.pointerId) return;
+		cleanupCardListeners();
+		document.documentElement.classList.remove('card-dragging');
+		cardPending = null;
+		cardDrag = null;
+		dragOverKey = null;
+	}
+
+	function cleanupCardListeners(): void {
+		window.removeEventListener('pointermove', onCardPointerMove);
+		window.removeEventListener('pointerup', onCardPointerUp);
+		window.removeEventListener('pointercancel', onCardPointerCancel);
+		if (cardScrollTimer !== null) {
+			window.clearInterval(cardScrollTimer);
+			cardScrollTimer = null;
+		}
+	}
+
+	function onCardPointerUp(event: PointerEvent): void {
+		finishCardPointer(event);
+	}
+
+	function onCardPointerCancel(event: PointerEvent): void {
+		cancelCardPointer(event);
+	}
+
+	/* --- view tabs: drag to reorder, persisted locally --- */
+
+	function startTabPointer(event: PointerEvent, view: ProjectView): void {
+		if (tabDrag || tabPending || cardDrag || cardPending) return;
+		if (event.pointerType === 'mouse' && event.button !== 0) return;
+		const tab = event.currentTarget as HTMLElement;
+		const rect = tab.getBoundingClientRect();
+		tabPending = {
+			view,
+			pointerId: event.pointerId,
+			startX: event.clientX,
+			startY: event.clientY,
+			grabX: event.clientX - rect.left,
+			grabY: event.clientY - rect.top,
+			originX: rect.left,
+			originY: rect.top,
+			liftX: rect.left,
+			liftY: rect.top,
+			width: rect.width,
+			height: rect.height
+		};
+		cleanupTabListeners();
+		window.addEventListener('pointermove', onTabPointerMove, { passive: false });
+		window.addEventListener('pointerup', onTabPointerUp);
+		window.addEventListener('pointercancel', onTabPointerCancel);
+	}
+
+	function updateTabInsert(clientX: number): void {
+		const drag = tabDrag;
+		const strip = tabsEl;
+		if (!drag || !strip) return;
+		const stripRect = strip.getBoundingClientRect();
+		const tabs = Array.from(strip.querySelectorAll<HTMLElement>('[data-view-tab]')).filter(
+			(element) => element.dataset.viewTab !== String(drag.view.number)
+		);
+		let insert = tabs.length;
+		let lineX =
+			tabs.length > 0
+				? tabs[tabs.length - 1].getBoundingClientRect().right - stripRect.left + strip.scrollLeft
+				: strip.scrollLeft;
+		for (let index = 0; index < tabs.length; index++) {
+			const rect = tabs[index].getBoundingClientRect();
+			if (clientX < rect.left + rect.width / 2) {
+				insert = index;
+				lineX = rect.left - stripRect.left + strip.scrollLeft;
+				break;
+			}
+		}
+		tabDropIndex = insert;
+		if (lineX !== tabInsertX) tabInsertX = lineX;
+	}
+
+	function onTabPointerMove(event: PointerEvent): void {
+		const pending = tabPending;
+		if (!pending || event.pointerId !== pending.pointerId) return;
+		lastTabX = event.clientX;
+		if (!tabDrag) {
+			const dx = event.clientX - pending.startX;
+			const dy = event.clientY - pending.startY;
+			if (Math.abs(dx) < 7 || Math.abs(dx) < Math.abs(dy)) return;
+			tabDrag = {
+				...pending,
+				liftX: event.clientX - pending.grabX,
+				liftY: event.clientY - pending.grabY
+			};
+			tabInsertX = null;
+			document.documentElement.classList.add('tab-dragging');
+			startTabAutoScroll();
+		}
+		event.preventDefault();
+		if (tabGhostEl && tabDrag) {
+			tabGhostEl.style.transform = `translate3d(${event.clientX - tabDrag.grabX}px, ${event.clientY - tabDrag.grabY}px, 0) scale(1.02)`;
+		}
+		updateTabInsert(event.clientX);
+		const strip = tabsEl;
+		if (strip) {
+			const rect = strip.getBoundingClientRect();
+			if (event.clientX < rect.left + 42) strip.scrollLeft -= 12;
+			else if (event.clientX > rect.right - 42) strip.scrollLeft += 12;
+		}
+	}
+
+	function startTabAutoScroll(): void {
+		if (tabScrollTimer !== null) return;
+		tabScrollTimer = window.setInterval(() => {
+			if (!tabDrag || !tabsEl) return;
+			const rect = tabsEl.getBoundingClientRect();
+			if (lastTabX < rect.left + 42) tabsEl.scrollLeft -= 10;
+			else if (lastTabX > rect.right - 42) tabsEl.scrollLeft += 10;
+			updateTabInsert(lastTabX);
+		}, 16);
+	}
+
+	function finishTabPointer(event: PointerEvent): void {
+		const pending = tabPending;
+		if (!pending || event.pointerId !== pending.pointerId) return;
+		const drag = tabDrag;
+		cleanupTabListeners();
+		document.documentElement.classList.remove('tab-dragging');
+		tabPending = null;
+		tabInsertX = null;
+		if (!drag) return;
+		event.preventDefault();
+		suppressTabClick = true;
+		if (suppressTabClickTimer !== null) window.clearTimeout(suppressTabClickTimer);
+		suppressTabClickTimer = window.setTimeout(() => {
+			suppressTabClickTimer = null;
+			suppressTabClick = false;
+		}, 260);
+		const numbers = board?.views.map((view) => view.number) ?? [];
+		const dragged = drag.view.number;
+		const remaining = numbers.filter((number) => number !== dragged);
+		const insert = Math.max(0, Math.min(tabDropIndex, remaining.length));
+		const order = [...remaining.slice(0, insert), dragged, ...remaining.slice(insert)];
+		const changed = order.join(',') !== numbers.join(',');
+		if (changed) onreorderviews(order);
+		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+			tabDrag = null;
+			return;
+		}
+		const ghost = tabGhostEl;
+		if (ghost && typeof ghost.animate === 'function') {
+			const current = ghost.style.transform;
+			const destination = changed
+				? `${current} scale(0.96)`
+				: `translate3d(${drag.originX}px, ${drag.originY}px, 0) scale(1)`;
+			ghost.animate(
+				[
+					{ transform: current, opacity: 1 },
+					{ transform: destination, opacity: 0 }
+				],
+				{ duration: 120, easing: 'cubic-bezier(0.23, 1, 0.32, 1)', fill: 'forwards' }
+			);
+		}
+		if (tabClearTimer !== null) window.clearTimeout(tabClearTimer);
+		tabClearTimer = window.setTimeout(() => {
+			tabClearTimer = null;
+			if (tabDrag === drag) tabDrag = null;
+		}, 130);
+	}
+
+	function cancelTabPointer(event: PointerEvent): void {
+		if (tabPending && event.pointerId !== tabPending.pointerId) return;
+		cleanupTabListeners();
+		document.documentElement.classList.remove('tab-dragging');
+		tabPending = null;
+		tabDrag = null;
+		tabInsertX = null;
+	}
+
+	function cleanupTabListeners(): void {
+		window.removeEventListener('pointermove', onTabPointerMove);
+		window.removeEventListener('pointerup', onTabPointerUp);
+		window.removeEventListener('pointercancel', onTabPointerCancel);
+		if (tabScrollTimer !== null) {
+			window.clearInterval(tabScrollTimer);
+			tabScrollTimer = null;
+		}
+	}
+
+	function onTabPointerUp(event: PointerEvent): void {
+		finishTabPointer(event);
+	}
+
+	function onTabPointerCancel(event: PointerEvent): void {
+		cancelTabPointer(event);
+	}
+
+	function moveView(view: ProjectView, delta: number): void {
+		if (!board) return;
+		const order = board.views.map((entry) => entry.number);
+		const index = order.indexOf(view.number);
+		const next = index + delta;
+		if (index < 0 || next < 0 || next >= order.length) return;
+		[order[index], order[next]] = [order[next], order[index]];
+		onreorderviews(order);
+	}
+
+	function handleTabKeydown(event: KeyboardEvent, view: ProjectView): void {
+		if (!event.altKey) return;
+		if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+		event.preventDefault();
+		moveView(view, event.key === 'ArrowLeft' ? -1 : 1);
+	}
+
+	onDestroy(() => {
+		cleanupCardListeners();
+		cleanupTabListeners();
+		if (arrivalTimer !== null) window.clearTimeout(arrivalTimer);
+		if (suppressClickTimer !== null) window.clearTimeout(suppressClickTimer);
+		if (suppressTabClickTimer !== null) window.clearTimeout(suppressTabClickTimer);
+		if (tabClearTimer !== null) window.clearTimeout(tabClearTimer);
+		if (ghostClearTimer !== null) window.clearTimeout(ghostClearTimer);
+		document.documentElement.classList.remove('card-dragging', 'tab-dragging');
+	});
+
+	function markArriving(itemId: string): void {
+		arrivingItemId = itemId;
+		if (arrivalTimer !== null) window.clearTimeout(arrivalTimer);
+		arrivalTimer = window.setTimeout(() => {
+			arrivalTimer = null;
+			if (arrivingItemId === itemId) arrivingItemId = null;
+		}, 520);
+	}
+
+	async function moveItem(
+		item: ProjectItemRecord,
+		option: ProjectFieldOption | null
+	): Promise<void> {
+		if (!groupField || movingItemId !== null) return;
+		movingItemId = item.id;
+		moveError = null;
+		markArriving(item.id);
+		try {
+			await onmove(item, groupField, option);
+		} catch (err) {
+			if (arrivingItemId === item.id) arrivingItemId = null;
+			moveError = err instanceof Error ? err.message : 'Could not move the card on GitHub.';
+		} finally {
+			movingItemId = null;
+		}
+	}
+
+	function openCreate(option: ProjectFieldOption | null): void {
+		if (!canWriteProjects) return;
+		dialogOptionId = option?.id ?? null;
+		dialogColumnName =
+			option?.name ??
+			(activeView?.layout === 'BOARD_LAYOUT' && groupField
+				? `No ${groupField.name.toLowerCase()}`
+				: 'the project');
+		dialogOpen = true;
+	}
+
+	function openCreateFromToolbar(): void {
+		if (activeView?.layout === 'BOARD_LAYOUT') {
+			openCreate(groupField?.options[0] ?? null);
+			return;
+		}
+		openCreate(null);
+	}
+
+	function handleProjectChange(event: Event): void {
+		const value = (event.currentTarget as HTMLSelectElement).value;
+		if (value) onprojectchange(value);
+	}
+
+	function viewIcon(layout: ProjectView['layout']): 'board' | 'table' | 'roadmap' {
+		if (layout === 'TABLE_LAYOUT') return 'table';
+		if (layout === 'ROADMAP_LAYOUT') return 'roadmap';
+		return 'board';
+	}
+</script>
+
+<div class="project-board">
+	{#if !signedIn}
+		<div class="board-state">
+			<div class="state-card">
+				<span class="state-mark"><Icon name="board" size={22} /></span>
+				<h2 class="state-title">Project boards need GitHub</h2>
+				<p class="state-copy">
+					{#if !configured}
+						GitHub sign-in is not configured on this deployment, so project boards are unavailable.
+					{:else}
+						Sign in to read the projects linked to {owner}/{repo}, move cards and create issues
+						without leaving unblock.
+					{/if}
+				</p>
+				{#if configured}
+					<form method="GET" action={resolve('/auth/github/start')} class="state-form">
+						<input type="hidden" name="next" value={authNext} />
+						<input type="hidden" name="write" value="1" />
+						<input type="hidden" name="project-write" value="1" />
+						<button type="submit" class="state-primary">
+							<Icon name="github" size={14} />
+							Sign in with GitHub
+						</button>
+					</form>
+					<p class="state-note">
+						Adds <code>public_repo</code> and <code>project</code> access. Project data stays in GitHub.
+					</p>
+				{/if}
+			</div>
+		</div>
+	{:else if !canReadProjects}
+		<div class="board-state">
+			<div class="state-card">
+				<span class="state-mark"><Icon name="board" size={22} /></span>
+				<h2 class="state-title">Enable project access</h2>
+				<p class="state-copy">
+					Your GitHub session can read issues, but not Projects. GitHub asks for the
+					<code>read:project</code> scope before a board can be loaded.
+				</p>
+				<form method="GET" action={resolve('/auth/github/start')} class="state-form">
+					<input type="hidden" name="next" value={authNext} />
+					<input type="hidden" name="projects" value="1" />
+					<button type="submit" class="state-primary">
+						<Icon name="github" size={14} />
+						Enable project boards
+					</button>
+				</form>
+				<div class="state-note">
+					<span>Or</span>
+					<form method="GET" action={resolve('/auth/github/start')} class="state-inline-form">
+						<input type="hidden" name="next" value={authNext} />
+						<input type="hidden" name="project-write" value="1" />
+						<button type="submit" class="state-inline-link">grant board editing</button>
+					</form>
+					<span>to move cards and set fields.</span>
+				</div>
+			</div>
+		</div>
+	{:else if error}
+		<div class="board-state">
+			<div class="state-card">
+				<span class="state-mark is-error"><Icon name="alert" size={22} /></span>
+				<h2 class="state-title">Could not load the board</h2>
+				<p class="state-copy">{error}</p>
+				{#if projects.length > 1}
+					<label class="state-field">
+						<span class="toolbar-label">Project</span>
+						<select
+							class="toolbar-select state-select"
+							value={selectedProjectId}
+							onchange={handleProjectChange}
+							aria-label="Try another project board"
+						>
+							{#each projects as project (project.id)}
+								<option value={project.id}>
+									{project.title}{project.closed ? ' (closed)' : ''}
+								</option>
+							{/each}
+						</select>
+					</label>
+				{/if}
+				<div class="state-actions">
+					<button type="button" class="state-primary" onclick={onretry}>Retry</button>
+				</div>
+			</div>
+		</div>
+	{:else if loading && !board}
+		<div class="board-state">
+			<div class="state-card">
+				<span class="state-mark">
+					<Issue size={22} color="var(--color-muted)" />
+				</span>
+				<h2 class="state-title">{progress || 'Loading project board…'}</h2>
+				<p class="state-copy">
+					Reading the project's fields and items from GitHub. This only happens once per hour unless
+					you refresh.
+				</p>
+			</div>
+		</div>
+	{:else if projects.length === 0}
+		<div class="board-state">
+			<div class="state-card">
+				<span class="state-mark"><Icon name="board" size={22} /></span>
+				<h2 class="state-title">No project board yet</h2>
+				<p class="state-copy">
+					No GitHub Projects are linked to {owner}/{repo}. Link a project to this repository, or
+					create one from the repository's Projects tab, then refresh.
+				</p>
+				<div class="state-actions">
+					<a
+						class="state-primary"
+						href={`https://github.com/${owner}/${repo}/projects`}
+						target="_blank"
+						rel="external noreferrer"
+					>
+						Open GitHub Projects
+						<Icon name="external" size={12} />
+					</a>
+					<button type="button" class="state-secondary" onclick={onretry}>Refresh</button>
+				</div>
+			</div>
+		</div>
+	{:else if !board}
+		<div class="board-state">
+			<div class="state-card">
+				<span class="state-mark">
+					<Issue size={22} color="var(--color-muted)" />
+				</span>
+				<h2 class="state-title">{progress || 'Loading project board…'}</h2>
+				<p class="state-copy">Reading the project's fields and items from GitHub.</p>
+			</div>
+		</div>
+	{:else}
+		<header class="project-header">
+			<div class="project-title-row">
+				<div class="project-identity">
+					<span class="project-mark" aria-hidden="true">
+						<Icon name={viewIcon(board.activeView.layout)} size={16} />
+					</span>
+					<div class="project-copy">
+						<div class="project-title-line">
+							<h2 class="project-title">{board.title}</h2>
+							<span class="project-number">#{board.number}</span>
+							<a
+								class="project-link"
+								href={board.url}
+								target="_blank"
+								rel="external noreferrer"
+								title="Open project on GitHub"
+							>
+								<Icon name="external" size={12} />
+							</a>
+						</div>
+						<p class="project-subtitle">
+							<span>{owner}/{repo}</span>
+							{#if board.activeView.layout === 'BOARD_LAYOUT' && groupField}
+								<span class="project-subtitle-sep" aria-hidden="true">·</span>
+								<span>Grouped by <strong>{groupField.name}</strong></span>
+							{/if}
+						</p>
+					</div>
+				</div>
+
+				<div class="project-actions">
+					{#if projects.length > 1}
+						<label class="project-switch">
+							<span class="sr-only">Project</span>
+							<select
+								class="toolbar-select"
+								value={selectedProjectId}
+								onchange={handleProjectChange}
+								aria-label="Project board"
+							>
+								{#each projects as project (project.id)}
+									<option value={project.id}>
+										{project.title}{project.closed ? ' (closed)' : ''}
+									</option>
+								{/each}
+							</select>
+						</label>
+					{/if}
+					{#if !canWriteProjects}
+						<form method="GET" action={resolve('/auth/github/start')} class="toolbar-form">
+							<input type="hidden" name="next" value={authNext} />
+							<input type="hidden" name="project-write" value="1" />
+							<button type="submit" class="toolbar-action is-quiet">Enable board editing</button>
+						</form>
+					{/if}
+					<button
+						type="button"
+						class="toolbar-action"
+						disabled={refreshing}
+						aria-busy={refreshing}
+						onclick={onrefresh}
+						title="Refetch the project from GitHub"
+					>
+						<span class="toolbar-icon" class:is-spinning={refreshing}>
+							<Icon name="refresh" size={13} />
+						</span>
+						{refreshing ? 'Refreshing…' : 'Refresh'}
+					</button>
+					{#if canCreateIssues && canWriteProjects}
+						<button type="button" class="toolbar-primary" onclick={openCreateFromToolbar}>
+							<Icon name="plus" size={13} />
+							New issue
+						</button>
+					{/if}
+				</div>
+			</div>
+
+			<div class="view-bar">
+				<nav class="view-tabs" bind:this={tabsEl} aria-label="Project views">
+					{#each board.views as view (view.id)}
+						<button
+							type="button"
+							class="view-tab"
+							class:is-active={selectedViewNumber === view.number}
+							class:is-pending={isViewSwitching && activeViewNumber === view.number}
+							class:is-dragging-tab={tabDrag?.view.number === view.number}
+							aria-pressed={selectedViewNumber === view.number}
+							aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
+							data-view-tab={view.number}
+							title={`${view.name} · drag or Alt+←/→ to reorder (saved in this browser)`}
+							onpointerdown={(event) => startTabPointer(event, view)}
+							onkeydown={(event) => handleTabKeydown(event, view)}
+							onclick={() => {
+								if (suppressTabClick || tabDrag) return;
+								onviewchange(view.number);
+							}}
+						>
+							<Icon name={viewIcon(view.layout)} size={12} />
+							<span>{view.name}</span>
+						</button>
+					{/each}
+					{#if tabInsertX !== null && tabDrag}
+						<span class="view-insert" style={`left: ${tabInsertX}px`} aria-hidden="true"></span>
+					{/if}
+					<a
+						class="view-add"
+						href={board.url}
+						target="_blank"
+						rel="external noreferrer"
+						title="Create a view on GitHub"
+						aria-label="Create a view on GitHub"
+					>
+						<Icon name="plus" size={13} />
+					</a>
+					{#if tabIndicatorReady}
+						<span
+							class="view-tab-indicator"
+							style={`transform: translateX(${tabIndicatorX}px); width: ${tabIndicatorWidth}px;`}
+							aria-hidden="true"
+						></span>
+					{/if}
+				</nav>
+
+				<div class="view-toolbar">
+					<div class="view-toolbar-meta">
+						{#if board.activeView.filter}
+							<span class="view-filter" title={board.activeView.filter}>
+								<Icon name="search" size={11} />
+								<span>{board.activeView.filter}</span>
+							</span>
+						{/if}
+						{#if !board.filterApplied}
+							<span class="view-warning" title={board.filterWarning ?? undefined}>
+								Filter not applied
+							</span>
+						{/if}
+						{#if hiddenItems > 0}
+							<span class="view-hidden" title={hiddenCopy}>
+								<Icon name="info" size={11} />
+								{hiddenItems} hidden
+							</span>
+						{/if}
+					</div>
+					<span class="view-count">
+						{visibleCount}{#if issueTotal > visibleCount}<span class="view-total">
+								of {issueTotal}
+							</span>{/if}
+						items
+					</span>
+				</div>
+
+				{#if isViewSwitching}
+					<span class="view-progress" aria-hidden="true"><span></span></span>
+				{/if}
+			</div>
+		</header>
+
+		<span class="sr-only" role="status" aria-live="polite">{liveStatus}</span>
+
+		{#if moveError}
+			<div class="board-toast-anchor">
+				<div
+					class="board-toast is-error"
+					role="alert"
+					in:fly={{ y: 8, duration: motion.current ? 0 : 180, easing: cubicOut }}
+					out:fade={{ duration: motion.current ? 0 : 110 }}
+				>
+					{moveError}
+					<button type="button" aria-label="Dismiss" onclick={() => (moveError = null)}>
+						<Icon name="x" size={12} />
+					</button>
+				</div>
+			</div>
+		{/if}
+
+		{#if !board.filterApplied && board.filterWarning}
+			<p class="board-note is-warning" role="alert">{board.filterWarning}</p>
+		{/if}
+
+		{#if board.truncated}
+			<p class="board-note">
+				Showing the first {board.items.length} items; the project has more. Refresh after closing old
+				items, or open the project on GitHub for the full board.
+			</p>
+		{/if}
+
+		{#if board.activeView.layout === 'TABLE_LAYOUT'}
+			<ProjectTable {board} {items} {onissueselect} />
+		{:else if board.activeView.layout === 'ROADMAP_LAYOUT'}
+			<ProjectRoadmap {board} {items} {onissueselect} />
+		{:else if !groupField}
+			<div class="board-state">
+				<div class="state-card">
+					<span class="state-mark"><Icon name="board" size={22} /></span>
+					<h2 class="state-title">No columns to group by</h2>
+					<p class="state-copy">
+						This board view has no single-select group field. Add a Status or similar field on
+						GitHub, or pick another view tab.
+					</p>
+					<div class="state-actions">
+						<a class="state-primary" href={board.url} target="_blank" rel="external noreferrer">
+							Open project on GitHub
+							<Icon name="external" size={12} />
+						</a>
+						<button type="button" class="state-secondary" onclick={onrefresh}>Refresh</button>
+					</div>
+				</div>
+			</div>
+		{:else}
+			<div class="board-scroll">
+				<div
+					bind:this={columnsEl}
+					class="board-columns"
+					class:is-busy={refreshing || loading || isViewSwitching}
+				>
+					{#each columns as column (column.key)}
+						<section
+							class="board-column"
+							class:is-over={dragOverKey === column.key}
+							data-column-key={column.key}
+							aria-label={`${column.name}, ${column.items.length} ${column.items.length === 1 ? 'issue' : 'issues'}`}
+						>
+							<header class="column-head">
+								<span class="column-dot" style={`--dot: ${column.color}`} aria-hidden="true"></span>
+								<span class="column-name">{column.name}</span>
+								<span class="column-count">{column.items.length}</span>
+								{#if column.items.some((entry) => entry.id === movingItemId)}
+									<span class="column-saving" aria-hidden="true">
+										<Issue size={11} color="var(--color-brand-deep)" />
+									</span>
+								{/if}
+								{#if canWriteProjects}
+									<button
+										type="button"
+										class="column-add"
+										aria-label={`Add an issue to ${column.name}`}
+										title={`Add an issue to ${column.name}`}
+										onclick={() => openCreate(column.option)}
+									>
+										<Icon name="plus" size={14} />
+									</button>
+								{/if}
+							</header>
+
+							<div class="column-cards">
+								{#each column.items as item (item.id)}
+									{@const issue = issueFor(item)}
+									{@const info = iterationInfo(issue)}
+									<div
+										class="board-card"
+										class:can-drag={canWriteProjects}
+										class:is-dragging={cardDrag?.item.id === item.id && arrivingItemId !== item.id}
+										class:is-moving={movingItemId === item.id}
+										class:is-arriving={arrivingItemId === item.id}
+										role="button"
+										tabindex="0"
+										data-item-id={item.id}
+										aria-label={`#${issue.number} ${issue.title}`}
+										onclick={() => openIssue(issue)}
+										onkeydown={(event) => handleCardKeydown(event, issue)}
+										onpointerdown={(event) => startCardPointer(event, item)}
+									>
+										<IssueCard
+											{issue}
+											openBlockers={openBlockers(issue)}
+											resolvedBlockers={resolvedBlockers(issue)}
+											iteration={info.iteration}
+											iterationCount={info.count}
+											showIteration={info.show}
+										/>
+									</div>
+								{:else}
+									{#if canWriteProjects}
+										<button
+											type="button"
+											class="column-empty"
+											onclick={() => openCreate(column.option)}
+										>
+											<span>No issues</span>
+											<span class="column-empty-action">
+												<Icon name="plus" size={12} /> Add one
+											</span>
+										</button>
+									{:else}
+										<div class="column-empty is-readonly">
+											<span>No issues</span>
+										</div>
+									{/if}
+								{/each}
+							</div>
+						</section>
+					{/each}
+				</div>
+			</div>
+		{/if}
+	{/if}
+
+	{#if cardDrag}
+		{@const ghostIssue = issueFor(cardDrag.item)}
+		{@const ghostInfo = iterationInfo(ghostIssue)}
+		<div
+			bind:this={cardGhostEl}
+			class="card-ghost"
+			style={`width: ${cardDrag.width}px; transform: translate3d(${cardDrag.liftX}px, ${cardDrag.liftY}px, 0) scale(1.015);`}
+			aria-hidden="true"
+		>
+			<IssueCard
+				issue={ghostIssue}
+				openBlockers={openBlockers(ghostIssue)}
+				resolvedBlockers={resolvedBlockers(ghostIssue)}
+				iteration={ghostInfo.iteration}
+				iterationCount={ghostInfo.count}
+				showIteration={ghostInfo.show}
+			/>
+		</div>
+	{/if}
+
+	{#if tabDrag}
+		<div
+			bind:this={tabGhostEl}
+			class="tab-ghost"
+			style={`width: ${tabDrag.width}px; height: ${tabDrag.height}px; transform: translate3d(${tabDrag.liftX}px, ${tabDrag.liftY}px, 0) scale(1.02);`}
+			aria-hidden="true"
+		>
+			<Icon name={viewIcon(tabDrag.view.layout)} size={12} />
+			<span>{tabDrag.view.name}</span>
+		</div>
+	{/if}
+</div>
+
+<CreateIssueDialog
+	open={dialogOpen}
+	{owner}
+	{repo}
+	columnName={dialogColumnName}
+	issues={allIssues}
+	canCreate={canCreateIssues}
+	oncreate={(input: { title: string; body: string }) =>
+		oncreate({ ...input, optionId: dialogOptionId })}
+	onadd={(issueNumber: number) => onadd(issueNumber, dialogOptionId)}
+	onclose={() => (dialogOpen = false)}
+/>
+
+<style>
+	.project-board {
+		position: relative;
+		display: flex;
+		height: 100%;
+		flex-direction: column;
+		overflow: hidden;
+		background: var(--color-canvas);
+	}
+
+	.board-state {
+		display: grid;
+		flex: 1;
+		padding: 24px;
+		place-items: center;
+		overflow-y: auto;
+	}
+
+	.state-card {
+		display: flex;
+		width: min(420px, 100%);
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 10px;
+		padding: 26px;
+		border: 1px solid var(--color-line);
+		border-radius: 14px;
+		background: var(--color-paper);
+		box-shadow: 0 1px 2px rgb(29 29 29 / 0.04);
+	}
+
+	.state-mark {
+		display: grid;
+		width: 38px;
+		height: 38px;
+		place-items: center;
+		border-radius: 10px;
+		background: var(--color-chip);
+		color: var(--color-muted);
+	}
+
+	.state-mark.is-error {
+		background: #fff2f1;
+		color: var(--color-alert-strong);
+	}
+
+	.state-title {
+		margin: 2px 0 0;
+		color: var(--color-ink);
+		font-size: 17px;
+		font-weight: 600;
+		letter-spacing: -0.015em;
+		line-height: 1.3;
+	}
+
+	.state-copy {
+		margin: 0;
+		color: var(--color-muted);
+		font-size: 12.5px;
+		line-height: 1.55;
+	}
+
+	.state-copy code {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+	}
+
+	.state-form {
+		display: flex;
+		width: 100%;
+	}
+
+	.state-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+		margin-top: 4px;
+	}
+
+	.state-primary,
+	.state-secondary {
+		display: inline-flex;
+		height: 38px;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		padding: 0 14px;
+		border-radius: 8px;
+		font-family: inherit;
+		font-size: 12.5px;
+		font-weight: 600;
+		text-decoration: none;
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			border-color 120ms ease,
+			transform 100ms ease-out;
+	}
+
+	.state-primary:active,
+	.state-secondary:active {
+		transform: scale(0.97);
+	}
+
+	.state-primary {
+		width: 100%;
+		border: 1px solid #0b0b0b;
+		background: #0b0b0b;
+		color: var(--color-paper);
+	}
+
+	.state-secondary {
+		border: 1px solid var(--color-warm);
+		background: var(--color-paper);
+		color: var(--color-muted);
+	}
+
+	.state-primary:focus-visible,
+	.state-secondary:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.state-note {
+		display: flex;
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 4px;
+		margin: 0;
+		color: var(--color-quiet);
+		font-size: 10.5px;
+		line-height: 1.5;
+	}
+
+	.state-field {
+		display: flex;
+		width: 100%;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.state-select {
+		width: 100%;
+		max-width: none;
+		height: 36px;
+	}
+
+	.state-inline-form {
+		display: inline;
+	}
+
+	.state-inline-link {
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: var(--color-brand-deep);
+		font-family: inherit;
+		font-size: inherit;
+		font-weight: 500;
+		text-decoration: underline;
+		text-underline-offset: 2px;
+		cursor: pointer;
+	}
+
+	.state-inline-link:focus-visible {
+		border-radius: 3px;
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.state-note code {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+	}
+
+	.project-header {
+		flex: none;
+		background: var(--color-paper);
+	}
+
+	.project-title-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px 20px;
+		padding: 14px 24px 10px;
+	}
+
+	.project-identity {
+		display: flex;
+		min-width: 0;
+		align-items: center;
+		gap: 11px;
+	}
+
+	.project-mark {
+		display: grid;
+		width: 36px;
+		height: 36px;
+		flex: none;
+		place-items: center;
+		border-radius: 10px;
+		background: var(--color-chip);
+		color: var(--color-muted);
+	}
+
+	.project-copy {
+		min-width: 0;
+	}
+
+	.project-title-line {
+		display: flex;
+		min-width: 0;
+		align-items: baseline;
+		gap: 7px;
+	}
+
+	.project-title {
+		margin: 0;
+		overflow: hidden;
+		color: var(--color-ink);
+		font-size: 18px;
+		font-weight: 600;
+		letter-spacing: -0.022em;
+		line-height: 1.2;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.project-number {
+		flex: none;
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+	}
+
+	.project-link {
+		display: inline-flex;
+		flex: none;
+		color: var(--color-quiet);
+		text-decoration: none;
+	}
+
+	.project-link:focus-visible {
+		border-radius: 3px;
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.project-subtitle {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		margin: 3px 0 0;
+		color: var(--color-quiet);
+		font-size: 10.5px;
+		line-height: 1.4;
+	}
+
+	.project-subtitle strong {
+		color: var(--color-muted);
+		font-weight: 600;
+	}
+
+	.project-subtitle-sep {
+		opacity: 0.6;
+	}
+
+	.project-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 8px;
+	}
+
+	.project-switch {
+		display: flex;
+	}
+
+	.view-bar {
+		position: relative;
+		display: flex;
+		align-items: stretch;
+		min-height: 42px;
+		padding-right: 24px;
+		border-bottom: 1px solid var(--color-line);
+	}
+
+	.view-tabs {
+		position: relative;
+		display: flex;
+		min-width: 0;
+		flex: 1 1 auto;
+		align-items: stretch;
+		gap: 4px;
+		padding: 0 4px 0 24px;
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+
+	.view-tabs::-webkit-scrollbar {
+		display: none;
+	}
+
+	.view-tab {
+		position: relative;
+		display: inline-flex;
+		height: 42px;
+		flex: none;
+		align-items: center;
+		gap: 7px;
+		padding: 0 12px;
+		border: 0;
+		border-radius: 5px 5px 0 0;
+		background: transparent;
+		color: var(--color-muted);
+		font-family: inherit;
+		font-size: 12.5px;
+		font-weight: 500;
+		cursor: grab;
+		/* Horizontal touch gestures pan the strip; reordering is a mouse/pen drag. */
+		touch-action: pan-x;
+		user-select: none;
+		white-space: nowrap;
+		transition:
+			background-color 120ms ease,
+			opacity 120ms ease;
+	}
+
+	.view-tab:active {
+		cursor: grabbing;
+	}
+
+	.view-tab.is-dragging-tab {
+		opacity: 0.35;
+	}
+
+	.view-insert {
+		position: absolute;
+		top: 6px;
+		bottom: 6px;
+		z-index: 3;
+		width: 2px;
+		border-radius: 2px;
+		background: var(--color-brand-strong);
+		box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-brand) 14%, transparent);
+		pointer-events: none;
+	}
+
+	.tab-ghost {
+		position: fixed;
+		top: 0;
+		left: 0;
+		z-index: 80;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		box-sizing: border-box;
+		padding: 0 12px;
+		border: 1px solid var(--color-warm);
+		border-radius: 8px;
+		background: var(--color-paper);
+		box-shadow:
+			0 12px 28px -16px rgb(16 16 16 / 0.3),
+			0 2px 6px -2px rgb(16 16 16 / 0.12);
+		color: var(--color-ink);
+		font-size: 12.5px;
+		font-weight: 500;
+		pointer-events: none;
+		will-change: transform;
+	}
+
+	.card-ghost {
+		position: fixed;
+		top: 0;
+		left: 0;
+		z-index: 70;
+		pointer-events: none;
+		transform-origin: center;
+		will-change: transform;
+		filter: drop-shadow(0 18px 26px rgb(16 16 16 / 0.16));
+	}
+
+	:global(html.card-dragging),
+	:global(html.card-dragging *) {
+		cursor: grabbing !important;
+		user-select: none !important;
+	}
+
+	:global(html.tab-dragging),
+	:global(html.tab-dragging *) {
+		cursor: grabbing !important;
+		user-select: none !important;
+	}
+
+	.view-tab.is-active {
+		color: var(--color-ink);
+	}
+
+	/* One shared underline slides from the old tab to the new one. */
+	.view-tab-indicator {
+		position: absolute;
+		bottom: 0;
+		left: 0;
+		z-index: 2;
+		height: 2px;
+		border-radius: 2px 2px 0 0;
+		background: var(--color-brand-strong);
+		pointer-events: none;
+		transition:
+			transform 180ms cubic-bezier(0.23, 1, 0.32, 1),
+			width 180ms cubic-bezier(0.23, 1, 0.32, 1);
+	}
+
+	.view-tab.is-pending {
+		opacity: 0.6;
+	}
+
+	.view-tab:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: -2px;
+	}
+
+	.view-add {
+		display: grid;
+		width: 32px;
+		flex: none;
+		place-items: center;
+		border-radius: 5px;
+		color: var(--color-quiet);
+		text-decoration: none;
+		transition:
+			background-color 120ms ease,
+			color 120ms ease,
+			transform 100ms ease-out;
+	}
+
+	.view-add:active {
+		transform: scale(0.92);
+	}
+
+	.view-add:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: -2px;
+	}
+
+	.view-toolbar {
+		display: flex;
+		flex: none;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 14px;
+		min-width: 0;
+		margin-left: 8px;
+		padding-left: 20px;
+		border-left: 1px solid var(--color-line);
+	}
+
+	.view-toolbar-meta {
+		display: flex;
+		min-width: 0;
+		align-items: center;
+		gap: 10px;
+		overflow: hidden;
+	}
+
+	.view-filter {
+		display: inline-flex;
+		min-width: 0;
+		max-width: 210px;
+		align-items: center;
+		gap: 5px;
+		padding: 3px 7px;
+		overflow: hidden;
+		border: 1px solid var(--color-chip-line);
+		border-radius: 5px;
+		background: var(--color-chip);
+		color: var(--color-muted);
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		line-height: 1.3;
+	}
+
+	.view-filter span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.view-warning {
+		color: var(--color-alert-strong);
+		font-size: 10.5px;
+		white-space: nowrap;
+	}
+
+	.view-hidden {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		color: var(--color-quiet);
+		font-size: 10.5px;
+		white-space: nowrap;
+		cursor: help;
+	}
+
+	.view-hidden :global(svg) {
+		flex: none;
+		opacity: 0.75;
+	}
+
+	.view-count {
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		white-space: nowrap;
+	}
+
+	.view-total {
+		opacity: 0.7;
+	}
+
+	.view-progress {
+		position: absolute;
+		right: 0;
+		bottom: -1px;
+		left: 0;
+		z-index: 4;
+		height: 2px;
+		overflow: hidden;
+		pointer-events: none;
+	}
+
+	.view-progress span {
+		display: block;
+		width: 34%;
+		height: 100%;
+		border-radius: 2px;
+		background: var(--color-brand-strong);
+		animation: view-sweep 1150ms linear infinite;
+	}
+
+	@keyframes view-sweep {
+		from {
+			transform: translateX(-110%);
+		}
+		to {
+			transform: translateX(400%);
+		}
+	}
+
+	.toolbar-label {
+		color: var(--color-quiet);
+		font-size: 8.5px;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		line-height: 1;
+		text-transform: uppercase;
+	}
+
+	.toolbar-select {
+		height: 30px;
+		max-width: 230px;
+		padding: 0 24px 0 8px;
+		border: 1px solid var(--color-warm);
+		border-radius: 7px;
+		background-color: var(--color-paper);
+		color: var(--color-ink);
+		font-family: inherit;
+		font-size: 12px;
+		cursor: pointer;
+	}
+
+	.toolbar-select:focus-visible {
+		outline: 2px solid color-mix(in oklab, var(--color-brand) 40%, transparent);
+		outline-offset: 1px;
+	}
+
+	.toolbar-form {
+		display: flex;
+	}
+
+	.toolbar-action,
+	.toolbar-primary {
+		display: inline-flex;
+		height: 30px;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
+		padding: 0 10px;
+		border-radius: 7px;
+		font-family: inherit;
+		font-size: 11.5px;
+		font-weight: 500;
+		text-decoration: none;
+		cursor: pointer;
+		white-space: nowrap;
+		transition:
+			background-color 120ms ease,
+			border-color 120ms ease,
+			transform 100ms ease-out;
+	}
+
+	.toolbar-action:active:not(:disabled),
+	.toolbar-primary:active {
+		transform: scale(0.97);
+	}
+
+	.toolbar-icon {
+		display: inline-flex;
+	}
+
+	.toolbar-action {
+		border: 1px solid var(--color-warm);
+		background: var(--color-paper);
+		color: var(--color-muted);
+	}
+
+	.toolbar-action.is-quiet {
+		border-color: transparent;
+		color: var(--color-brand-deep);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+
+	.toolbar-action:disabled {
+		cursor: default;
+		opacity: 0.55;
+	}
+
+	.toolbar-primary {
+		border: 1px solid var(--color-brand-strong);
+		background: var(--color-brand-strong);
+		color: var(--color-paper);
+		font-weight: 600;
+	}
+
+	.toolbar-action:focus-visible,
+	.toolbar-primary:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.is-spinning {
+		animation: spin 900ms linear infinite;
+	}
+
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	.board-note {
+		margin: 0;
+		padding: 6px 20px;
+		border-bottom: 1px solid color-mix(in oklab, var(--color-line) 72%, transparent);
+		background: color-mix(in oklab, var(--color-paper) 72%, transparent);
+		color: var(--color-quiet);
+		font-size: 10.5px;
+		line-height: 1.5;
+	}
+
+	.board-note.is-warning {
+		background: color-mix(in oklab, var(--color-alert) 5%, var(--color-paper));
+		color: var(--color-alert-strong);
+	}
+
+	.board-toast-anchor {
+		position: absolute;
+		bottom: 20px;
+		left: 50%;
+		z-index: 20;
+		width: max-content;
+		max-width: min(460px, calc(100% - 40px));
+		transform: translateX(-50%);
+		pointer-events: none;
+	}
+
+	.board-toast {
+		display: flex;
+		max-width: 100%;
+		align-items: center;
+		gap: 8px;
+		padding: 7px 12px;
+		border: 1px solid var(--color-warm);
+		border-radius: 999px;
+		background: var(--color-paper);
+		box-shadow: 0 4px 18px -10px rgb(16 16 16 / 0.25);
+		color: var(--color-muted);
+		font-size: 11px;
+		line-height: 1.4;
+		pointer-events: auto;
+	}
+
+	.board-toast.is-error {
+		border-color: color-mix(in oklab, var(--color-alert) 28%, var(--color-warm));
+		color: var(--color-alert-strong);
+	}
+
+	.board-toast button {
+		display: inline-flex;
+		padding: 2px;
+		border: 0;
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+	}
+
+	.board-scroll {
+		display: flex;
+		min-height: 0;
+		flex: 1;
+		padding: 0 24px;
+	}
+
+	.board-columns {
+		display: flex;
+		width: 100%;
+		min-height: 0;
+		flex: 1;
+		align-items: stretch;
+		gap: 16px;
+		padding: 16px 0 20px;
+		overflow-x: auto;
+		overflow-y: hidden;
+		overscroll-behavior-x: contain;
+		scroll-snap-type: x proximity;
+	}
+
+	.board-columns.is-busy {
+		opacity: 0.8;
+		transition: opacity 160ms ease;
+	}
+
+	.board-column {
+		display: flex;
+		width: 312px;
+		min-width: 312px;
+		flex-direction: column;
+		min-height: 0;
+		border: 1px solid color-mix(in oklab, var(--color-warm) 58%, transparent);
+		border-radius: 14px;
+		background: color-mix(in oklab, var(--color-canvas) 84%, var(--color-warm));
+		scroll-snap-align: start;
+		transition:
+			border-color 140ms ease-out,
+			background-color 140ms ease-out;
+	}
+
+	.board-column.is-over {
+		border-color: color-mix(in oklab, var(--color-brand) 55%, var(--color-warm));
+		background: color-mix(in oklab, var(--color-brand) 5%, var(--color-canvas));
+	}
+
+	.column-head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 12px 14px 10px;
+	}
+
+	.column-dot {
+		width: 8px;
+		height: 8px;
+		flex: none;
+		border-radius: 999px;
+		background: var(--dot);
+	}
+
+	.column-name {
+		overflow: hidden;
+		color: var(--color-ink);
+		font-size: 12.5px;
+		font-weight: 600;
+		letter-spacing: -0.008em;
+		line-height: 1.3;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.column-count {
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.column-saving {
+		display: inline-flex;
+		margin-left: -1px;
+		color: var(--color-brand-deep);
+	}
+
+	.column-add {
+		display: grid;
+		width: 26px;
+		height: 26px;
+		margin-left: auto;
+		place-items: center;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--color-quiet);
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			color 120ms ease,
+			transform 100ms ease-out;
+	}
+
+	.column-add:active {
+		transform: scale(0.94);
+	}
+
+	.column-add:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 1px;
+	}
+
+	.column-cards {
+		display: flex;
+		min-height: 0;
+		flex: 1;
+		flex-direction: column;
+		gap: 10px;
+		/* The card ring paints 5px outside the border; the top inset has to
+		   clear it or the first card's hover reads as a clipped edge. */
+		padding: 6px 14px 14px;
+		overflow-y: auto;
+		/* Vertical wheel stays in the column; horizontal wheel chains out to
+		   the board so a trackpad swipe over a card still pans sideways. */
+		overscroll-behavior-x: auto;
+		overscroll-behavior-y: contain;
+		scrollbar-width: thin;
+		scrollbar-color: var(--color-warm) transparent;
+	}
+
+	.board-card {
+		position: relative;
+		flex: none;
+		border-radius: 16px;
+		outline: none;
+		user-select: none;
+		transition: opacity 140ms ease;
+	}
+
+	.board-card:focus-visible {
+		box-shadow:
+			0 0 0 2px var(--color-paper),
+			0 0 0 4px color-mix(in oklab, var(--color-brand) 65%, transparent);
+	}
+
+	.board-card.can-drag {
+		cursor: grab;
+	}
+
+	.board-card.can-drag:active {
+		cursor: grabbing;
+	}
+
+	.board-card.is-dragging {
+		opacity: 0.28;
+	}
+
+	.board-card.is-dragging :global(.issue-card) {
+		transform: none !important;
+	}
+
+	.board-card.is-moving :global(.issue-card) {
+		cursor: progress;
+	}
+
+	.board-card.is-arriving :global(.issue-card) {
+		animation: card-land 220ms cubic-bezier(0.23, 1, 0.32, 1) 120ms backwards;
+	}
+
+	@keyframes card-land {
+		from {
+			opacity: 0;
+			transform: translateY(-5px) scale(0.994);
+		}
+		to {
+			opacity: 1;
+			transform: translateY(0) scale(1);
+		}
+	}
+
+	.column-empty {
+		display: flex;
+		width: 100%;
+		height: 64px;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 3px;
+		border: 1px dashed color-mix(in oklab, var(--color-warm) 78%, transparent);
+		border-radius: 12px;
+		background: transparent;
+		color: var(--color-quiet);
+		font-family: inherit;
+		font-size: 11px;
+		cursor: pointer;
+		transition:
+			border-color 120ms ease-out,
+			background-color 120ms ease-out;
+	}
+
+	.column-empty-action {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		color: var(--color-brand-deep);
+		font-weight: 500;
+	}
+
+	.column-empty:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	@media (max-width: 767px), (max-height: 540px) {
+		.project-title-row {
+			padding: 12px 16px 8px;
+		}
+
+		.project-actions {
+			width: 100%;
+		}
+
+		.project-title {
+			font-size: 16px;
+		}
+
+		.view-bar {
+			padding-right: 16px;
+		}
+
+		.view-tabs {
+			padding: 0 16px;
+		}
+
+		.view-toolbar {
+			justify-content: flex-end;
+			margin-left: 0;
+			padding: 0 0 0 8px;
+			border-left: 0;
+		}
+
+		.view-count,
+		.view-hidden {
+			display: none;
+		}
+
+		.view-filter {
+			max-width: 120px;
+		}
+
+		.toolbar-select {
+			max-width: 170px;
+			height: 36px;
+			font-size: 16px;
+		}
+
+		.toolbar-action,
+		.toolbar-primary {
+			height: 36px;
+		}
+
+		.board-scroll {
+			padding: 0 16px;
+		}
+
+		.board-columns {
+			padding: 14px 0 18px;
+		}
+
+		.board-column {
+			width: min(312px, calc(100vw - 40px));
+			min-width: min(312px, calc(100vw - 40px));
+		}
+
+		.board-note {
+			padding-inline: 16px;
+		}
+	}
+
+	.column-empty.is-readonly {
+		cursor: default;
+		opacity: 0.7;
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.state-primary:hover {
+			background: #242424;
+		}
+
+		.state-secondary:hover,
+		.toolbar-action:hover:not(:disabled) {
+			background: var(--color-chip);
+		}
+
+		.toolbar-action.is-quiet:hover:not(:disabled) {
+			background: transparent;
+		}
+
+		.toolbar-primary:hover {
+			background: var(--color-brand-deep);
+		}
+
+		.column-add:hover {
+			background: var(--color-chip);
+			color: var(--color-ink);
+		}
+
+		.view-tab:hover {
+			background: var(--color-chip);
+			color: var(--color-ink);
+		}
+
+		.view-add:hover {
+			background: var(--color-chip);
+			color: var(--color-ink);
+		}
+
+		.project-link:hover {
+			color: var(--color-ink);
+		}
+
+		.column-empty:hover {
+			border-color: var(--color-brand);
+			background: color-mix(in oklab, var(--color-brand) 4%, transparent);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.board-column,
+		.board-card,
+		.board-columns,
+		.view-tab,
+		.view-tab-indicator,
+		.view-add,
+		.column-empty,
+		.toolbar-action,
+		.toolbar-primary,
+		.state-primary,
+		.state-secondary,
+		.column-add {
+			transition: none;
+		}
+
+		.toolbar-action:active:not(:disabled),
+		.toolbar-primary:active,
+		.state-primary:active,
+		.state-secondary:active,
+		.column-add:active,
+		.view-add:active {
+			transform: none;
+		}
+
+		.board-card.is-arriving :global(.issue-card) {
+			animation: none;
+		}
+
+		.view-progress span {
+			width: 100%;
+			opacity: 0.55;
+			animation: none;
+		}
+
+		.is-spinning {
+			animation: none;
+		}
+	}
+</style>
