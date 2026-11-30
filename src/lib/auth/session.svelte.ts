@@ -82,3 +82,8 @@ export function canWriteIssues(scopes: readonly string[]): boolean {
 export function canReadProjects(scopes: readonly string[]): boolean {
 	return scopes.includes('read:project') || scopes.includes('project');
 }
+
+/** Moving cards, setting fields and removing board items needs the write scope. */
+export function canWriteProjects(scopes: readonly string[]): boolean {
+	return scopes.includes('project');
+}

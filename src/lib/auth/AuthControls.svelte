@@ -4,7 +4,7 @@
 	import { Ring } from 'loadsv';
 	import { cleanNext } from './next';
 	import { authFailureMessage } from './messages';
-	import { canReadProjects, canWriteIssues, session } from './session.svelte';
+	import { canReadProjects, canWriteIssues, canWriteProjects, session } from './session.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 
 	interface Props {
@@ -23,12 +23,14 @@
 	let includePrivate = $state(false);
 	let allowEditing = $state(true);
 	let includeProjects = $state(false);
+	let manageBoards = $state(false);
 	let signingOut = $state(false);
 
 	let target = $derived(cleanNext(next));
 	let hasPrivateAccess = $derived(session.user?.scopes.includes('repo') ?? false);
 	let hasWriteAccess = $derived(session.user ? canWriteIssues(session.user.scopes) : false);
 	let hasProjectAccess = $derived(session.user ? canReadProjects(session.user.scopes) : false);
+	let hasBoardWrite = $derived(session.user ? canWriteProjects(session.user.scopes) : false);
 
 	let authError = $derived(page.url.searchParams.get('auth') === 'error');
 	let authErrorReason = $derived(page.url.searchParams.get('reason'));
@@ -111,7 +113,7 @@
 			{/if}
 
 			<li class="access-row">
-				<span class="access-label">Project iterations</span>
+				<span class="access-label">Project boards</span>
 				{#if hasProjectAccess}
 					<span class="access-state">
 						<Icon name="check" size={12} class="access-check" />
@@ -121,7 +123,25 @@
 					<form method="GET" action={resolve('/auth/github/start')}>
 						<input type="hidden" name="next" value={target} />
 						<input type="hidden" name="projects" value="1" />
-						<button type="submit" class="access-action" aria-label="Enable project iterations">
+						<button type="submit" class="access-action" aria-label="Enable project boards">
+							Enable
+						</button>
+					</form>
+				{/if}
+			</li>
+
+			<li class="access-row">
+				<span class="access-label">Board editing</span>
+				{#if hasBoardWrite}
+					<span class="access-state">
+						<Icon name="check" size={12} class="access-check" />
+						Enabled
+					</span>
+				{:else}
+					<form method="GET" action={resolve('/auth/github/start')}>
+						<input type="hidden" name="next" value={target} />
+						<input type="hidden" name="project-write" value="1" />
+						<button type="submit" class="access-action" aria-label="Enable project board editing">
 							Enable
 						</button>
 					</form>
@@ -179,8 +199,16 @@
 			<label class="auth-choice">
 				<input type="checkbox" class="auth-check" bind:checked={includeProjects} />
 				<span class="auth-choice-copy">
-					<span class="auth-choice-label">Show project iterations</span>
+					<span class="auth-choice-label">Show project boards</span>
 					<span class="auth-choice-hint">Read-only access to GitHub Projects</span>
+				</span>
+			</label>
+
+			<label class="auth-choice">
+				<input type="checkbox" class="auth-check" bind:checked={manageBoards} />
+				<span class="auth-choice-copy">
+					<span class="auth-choice-label">Manage project boards</span>
+					<span class="auth-choice-hint">Move cards, set fields and add issues</span>
 				</span>
 			</label>
 		</div>
@@ -193,7 +221,9 @@
 			{#if allowEditing && !includePrivate}
 				<input type="hidden" name="write" value="1" />
 			{/if}
-			{#if includeProjects}
+			{#if manageBoards}
+				<input type="hidden" name="project-write" value="1" />
+			{:else if includeProjects}
 				<input type="hidden" name="projects" value="1" />
 			{/if}
 			<button type="submit" class="auth-primary">
@@ -201,8 +231,8 @@
 				Continue with GitHub
 			</button>
 			<p class="auth-note">
-				Editing adds <code>public_repo</code>; private repositories add <code>repo</code>;
-				iterations add <code>read:project</code>.
+				Editing adds <code>public_repo</code>; private repositories add <code>repo</code>; project
+				boards add <code>read:project</code>, or <code>project</code> for board editing.
 			</p>
 		</form>
 	{/if}

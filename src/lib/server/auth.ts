@@ -28,8 +28,10 @@ export interface OAuthState {
 	privateRepos: boolean;
 	/** Ask for `public_repo`/`repo` so the app can edit issues. */
 	write: boolean;
-	/** Ask for `read:project` so iteration fields can be read. */
+	/** Ask for `read:project` so iteration fields and boards can be read. */
 	projects: boolean;
+	/** Ask for `project` so project boards can be edited. */
+	projectsWrite: boolean;
 }
 
 export interface OAuthToken {
@@ -221,7 +223,8 @@ export function readOAuthState(cookies: Cookies): OAuthState | null {
 			next: safeNext(value.next),
 			privateRepos: value.privateRepos,
 			write: value.write === true,
-			projects: value.projects === true
+			projects: value.projects === true,
+			projectsWrite: value.projectsWrite === true
 		};
 	} catch {
 		return null;
@@ -238,8 +241,10 @@ export interface OAuthAuthorizeOptions {
 	privateRepos: boolean;
 	/** Request write access so the board can edit issues. */
 	write: boolean;
-	/** Request read access to Projects v2 iteration fields. */
+	/** Request read access to Projects v2 iteration fields and boards. */
 	projects: boolean;
+	/** Request write access to Project v2 boards (`project`). */
+	projectsWrite: boolean;
 }
 
 export function oauthAuthorizeUrl(
@@ -256,12 +261,14 @@ export function oauthAuthorizeUrl(
 	url.searchParams.set('allow_signup', 'true');
 	// Private repos need the broad `repo` scope (GitHub OAuth Apps have no
 	// read-only private scope), which also allows writes. Public-only editing
-	// needs `public_repo`; plain reads request no scopes at all. Project
-	// iterations are independent and need `read:project`.
+	// needs `public_repo`; plain reads request no scopes at all. Project boards
+	// are independent: `read:project` is enough to display them, while the
+	// broader `project` scope is required to move cards and set fields.
 	const scopes: string[] = [];
 	if (options.privateRepos) scopes.push('repo');
 	else if (options.write) scopes.push('public_repo');
-	if (options.projects) scopes.push('read:project');
+	if (options.projectsWrite) scopes.push('project');
+	else if (options.projects) scopes.push('read:project');
 	if (scopes.length > 0) url.searchParams.set('scope', scopes.join(' '));
 	return url.toString();
 }
