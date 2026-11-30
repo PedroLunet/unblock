@@ -156,6 +156,7 @@
 									src={assignee.avatarUrl}
 									alt=""
 									loading="lazy"
+									draggable="false"
 									class="relative h-full w-full object-cover"
 									onerror={hideBrokenAvatar}
 								/>
@@ -427,6 +428,10 @@
 		cursor: pointer;
 		/* Press feedback only: hover is an opacity-only ring below. */
 		transition: transform 160ms var(--card-ease);
+	}
+
+	.issue-card img {
+		-webkit-user-drag: none;
 	}
 
 	/*
