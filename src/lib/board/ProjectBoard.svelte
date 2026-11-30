@@ -18,6 +18,7 @@
 	import Icon from '#lib/ui/Icon.svelte';
 	import CreateIssueDialog from './CreateIssueDialog.svelte';
 	import IssueCard from './IssueCard.svelte';
+	import LoadingState from './LoadingState.svelte';
 	import ProjectRoadmap from './ProjectRoadmap.svelte';
 	import ProjectTable from './ProjectTable.svelte';
 
@@ -884,18 +885,11 @@
 			</div>
 		</div>
 	{:else if loading && !board}
-		<div class="board-state">
-			<div class="state-card">
-				<span class="state-mark">
-					<Issue size={22} color="var(--color-muted)" />
-				</span>
-				<h2 class="state-title">{progress || 'Loading project board…'}</h2>
-				<p class="state-copy">
-					Reading the project's fields and items from GitHub. This only happens once per hour unless
-					you refresh.
-				</p>
-			</div>
-		</div>
+		<LoadingState
+			title="Loading project board"
+			step={progress ||
+				'Reading the project’s fields and items from GitHub. This only happens once per hour unless you refresh.'}
+		/>
 	{:else if projects.length === 0}
 		<div class="board-state">
 			<div class="state-card">
@@ -920,15 +914,10 @@
 			</div>
 		</div>
 	{:else if !board}
-		<div class="board-state">
-			<div class="state-card">
-				<span class="state-mark">
-					<Issue size={22} color="var(--color-muted)" />
-				</span>
-				<h2 class="state-title">{progress || 'Loading project board…'}</h2>
-				<p class="state-copy">Reading the project's fields and items from GitHub.</p>
-			</div>
-		</div>
+		<LoadingState
+			title="Loading project board"
+			step={progress || 'Reading the project’s fields and items from GitHub.'}
+		/>
 	{:else}
 		<header class="project-header">
 			<div class="project-title-row">
@@ -1303,10 +1292,12 @@
 		align-items: flex-start;
 		gap: 10px;
 		padding: 26px;
-		border: 1px solid var(--color-line);
+		border: 1px solid color-mix(in oklab, var(--color-warm) 88%, white);
 		border-radius: 14px;
-		background: var(--color-paper);
+		background: color-mix(in oklab, var(--color-paper) 92%, transparent);
 		box-shadow: 0 1px 2px rgb(29 29 29 / 0.04);
+		-webkit-backdrop-filter: blur(10px);
+		backdrop-filter: blur(10px);
 	}
 
 	.state-mark {
@@ -1327,7 +1318,7 @@
 	.state-title {
 		margin: 2px 0 0;
 		color: var(--color-ink);
-		font-size: 17px;
+		font-size: 16px;
 		font-weight: 600;
 		letter-spacing: -0.015em;
 		line-height: 1.3;
@@ -1336,7 +1327,7 @@
 	.state-copy {
 		margin: 0;
 		color: var(--color-muted);
-		font-size: 12.5px;
+		font-size: 12px;
 		line-height: 1.55;
 	}
 
