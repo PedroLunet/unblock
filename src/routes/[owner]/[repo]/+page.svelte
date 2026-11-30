@@ -31,10 +31,12 @@
 		clearOtherRepoEntries,
 		clearProjectBoardCache,
 		clearProjectItemOption,
+		clearProjectListingCache,
 		createIssueInProject,
 		diffRepo,
 		groupFieldForView,
 		loadProjectBoard,
+		loadProjectItems,
 		loadRepo,
 		loadRepoProjects,
 		orderProjectViews,
@@ -139,11 +141,17 @@
 	let projectsLoading = $state(false);
 	let boardLoading = $state(false);
 	let boardRefreshing = $state(false);
+	// A saved board is on screen and the network copy is being refreshed.
+	let boardRevalidating = $state(false);
 	let boardProgress = $state('');
 	let boardError = $state<string | null>(null);
 	let projectsFor: string | null = null;
 	let projectsRequestId = 0;
 	let boardRequestId = 0;
+	let loadingBoardKey: string | null = null;
+	let warmupHandle: number | null = null;
+	let warmupIsIdle = false;
+	let warmupFor: string | null = null;
 
 	let options = $derived(
 		data ? filterOptions(data) : { milestones: [], assignees: [], iterations: [] }
@@ -357,12 +365,84 @@
 	onDestroy(() => {
 		alive = false;
 		cancelScheduledRebuild();
+		cancelBoardWarmup();
 	});
+
+	function cancelBoardWarmup(): void {
+		if (warmupHandle === null) return;
+		if (warmupIsIdle && typeof window.cancelIdleCallback === 'function') {
+			window.cancelIdleCallback(warmupHandle);
+		} else {
+			window.clearTimeout(warmupHandle);
+		}
+		warmupHandle = null;
+		warmupIsIdle = false;
+	}
+
+	/**
+	 * Prefetching saves a click's worth of latency but should not run on a
+	 * metered or very slow connection, where it is just background cost.
+	 */
+	function shouldPrefetchBoard(): boolean {
+		const connection = (
+			navigator as Navigator & {
+				connection?: { saveData?: boolean; effectiveType?: string };
+			}
+		).connection;
+		if (connection?.saveData) return false;
+		return connection?.effectiveType !== 'slow-2g' && connection?.effectiveType !== '2g';
+	}
+
+	function scheduleBoardWarmup(login: string): void {
+		const key = `${login}|${owner}/${repo}`;
+		if (warmupFor === key) return;
+		warmupFor = key;
+		const run = (): void => {
+			warmupHandle = null;
+			warmupIsIdle = false;
+			if (!alive || view === 'board' || session.user?.login !== login) return;
+			// Only warm repositories where this browser has already opened a
+			// board; first-time graph visitors should not pay for a full board
+			// they may never look at.
+			if (!readProjectSelection(owner, repo)) return;
+			void ensureProjects(true);
+		};
+		// Give the graph's own first requests a head start, then warm in idle
+		// time. `warmupHandle` covers both the delay and the idle callback.
+		warmupIsIdle = false;
+		warmupHandle = window.setTimeout(() => {
+			warmupHandle = null;
+			if (typeof window.requestIdleCallback === 'function') {
+				warmupIsIdle = true;
+				warmupHandle = window.requestIdleCallback(run, { timeout: 1500 });
+			} else {
+				run();
+			}
+		}, 300);
+	}
+
+	/** Warm a tab on hover/focus so clicking it is a cache hit, not a fetch. */
+	async function prefetchProjectView(viewNumber: number): Promise<void> {
+		const board = projectBoard;
+		if (!board || board.activeView.number === viewNumber) return;
+		const target = board.views.find((entry) => entry.number === viewNumber);
+		if (!target) return;
+		await loadProjectItems(board.id, owner, repo, target);
+	}
 
 	$effect(() => {
 		const login = session.user?.login ?? null;
 		if (view !== 'board' || !login || !boardAccess) return;
 		untrack(() => void ensureProjects());
+	});
+
+	// While the dependency graph is on screen, quietly prepare the project
+	// board. The first Layout → Board switch then paints from cache instead of
+	// starting with three network round trips.
+	$effect(() => {
+		const login = session.user?.login ?? null;
+		if (view !== 'graph' || !login || !boardAccess || !shouldPrefetchBoard()) return;
+		untrack(() => scheduleBoardWarmup(login));
 	});
 
 	$effect(() => {
@@ -413,21 +493,32 @@
 			void rebuild();
 			return;
 		}
-		if (selectedProjectId && projectBoard?.id !== selectedProjectId) {
+		// If the graph-view warm-up is already fetching the board, let it land
+		// instead of starting a duplicate request.
+		if (selectedProjectId && projectBoard?.id !== selectedProjectId && loadingBoardKey === null) {
 			void loadSelectedProject(selectedProjectId, false);
 		}
 	}
 
-	async function ensureProjects(): Promise<void> {
+	async function ensureProjects(prefetch = false, force = false): Promise<void> {
 		const login = session.user?.login ?? null;
-		if (!login || projectsFor === login) return;
+		if (!login) return;
+		if (projectsLoading && projectsFor === login && !force) return;
+		if (projectsFor === login && !force) {
+			// Warm-up already resolved the listing; make sure a board request is
+			// running when the user explicitly opens the board view.
+			if (!prefetch && !projectBoard && selectedProjectId && loadingBoardKey === null) {
+				void loadSelectedProject(selectedProjectId, false, projectViewNumber);
+			}
+			return;
+		}
 		projectsFor = login;
 		const id = ++projectsRequestId;
 		projectsLoading = true;
-		boardError = null;
-		boardProgress = 'Loading GitHub projects…';
+		if (!prefetch) boardError = null;
+		boardProgress = prefetch ? 'Preparing the project board…' : 'Loading GitHub projects…';
 		try {
-			const listing = await loadRepoProjects(owner, repo);
+			const listing = await loadRepoProjects(owner, repo, { refresh: force && !prefetch });
 			if (!alive || id !== projectsRequestId || session.user?.login !== login) return;
 			projects = listing.projects;
 			repositoryId = listing.repositoryId;
@@ -460,10 +551,16 @@
 			pendingRequestedView = null;
 			// Resolve project and view together; the project-change effect would
 			// otherwise start before the URL's view number is applied.
-			void loadSelectedProject(nextProject, false, projectViewNumber);
+			void loadSelectedProject(nextProject, false, projectViewNumber, prefetch);
 		} catch (err) {
 			if (!alive || id !== projectsRequestId) return;
 			projectsFor = null;
+			if (prefetch) {
+				// A failed warm-up must not put an error card over the graph. If
+				// the user has already switched to the board, retry visibly.
+				if (view === 'board') void ensureProjects();
+				return;
+			}
 			boardError = boardErrorMessage(err, 'Could not load the repository projects.');
 			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
 		} finally {
@@ -471,15 +568,53 @@
 		}
 	}
 
+	/**
+	 * A local move/edit wins over a load that started before it. Cancelling the
+	 * in-flight request keeps an old network snapshot from repainting the board
+	 * over the user's change; the tab selection falls back to what is on screen.
+	 */
+	function cancelBoardLoad(): void {
+		if (loadingBoardKey === null) return;
+		boardRequestId += 1;
+		loadingBoardKey = null;
+		boardLoading = false;
+		boardRevalidating = false;
+		boardRefreshing = false;
+		if (projectBoard) {
+			projectViewNumber =
+				projectBoard.activeView.number > 0 ? projectBoard.activeView.number : null;
+		}
+	}
+
+	function applyProjectBoard(board: ProjectBoard): void {
+		projectBoard = {
+			...board,
+			views: orderProjectViews(board.views, readProjectViewOrder(board.id))
+		};
+		projectViewNumber = board.activeView.number > 0 ? board.activeView.number : null;
+		writeProjectSelection(owner, repo, {
+			projectId: board.id,
+			viewNumber: projectViewNumber
+		});
+		syncDrawerIssueFromBoard();
+		updateUrlState();
+	}
+
 	async function loadSelectedProject(
 		projectId: string,
 		refresh: boolean,
-		viewNumber: number | null = projectViewNumber
+		viewNumber: number | null = projectViewNumber,
+		prefetch = false
 	): Promise<void> {
+		const targetKey = `${projectId}:${viewNumber ?? 'auto'}`;
+		if (!refresh && loadingBoardKey === targetKey) return;
 		const ticket = ++boardRequestId;
-		boardLoading = true;
+		loadingBoardKey = targetKey;
+		const showingSavedCopy = projectBoard?.id === projectId;
+		boardLoading = !showingSavedCopy;
 		boardRefreshing = refresh;
-		boardError = null;
+		boardRevalidating = false;
+		if (!prefetch || view === 'board') boardError = null;
 		boardProgress = refresh ? 'Refreshing project view…' : 'Loading project view…';
 		try {
 			const board = await loadProjectBoard(projectId, owner, repo, {
@@ -487,28 +622,53 @@
 				refresh,
 				progress: (message) => {
 					if (ticket === boardRequestId) boardProgress = message;
+				},
+				onCached: (cached) => {
+					if (ticket !== boardRequestId || projectId !== selectedProjectId || !alive) return;
+					applyProjectBoard(cached);
+					boardLoading = false;
+					boardRevalidating = true;
 				}
 			});
 			if (ticket !== boardRequestId || projectId !== selectedProjectId || !alive) return;
-			projectBoard = {
-				...board,
-				views: orderProjectViews(board.views, readProjectViewOrder(board.id))
-			};
-			projectViewNumber = board.activeView.number > 0 ? board.activeView.number : null;
-			writeProjectSelection(owner, repo, {
-				projectId,
-				viewNumber: projectViewNumber
-			});
-			syncDrawerIssueFromBoard();
-			updateUrlState();
+			applyProjectBoard(board);
+			boardRevalidating = false;
 		} catch (err) {
 			if (ticket !== boardRequestId || !alive) return;
+			const hasCached = projectBoard?.id === projectId;
+			const targetViewNumber = viewNumber ?? projectViewNumber;
+			// Background work never takes over the screen: a saved board (or the
+			// graph during warm-up) is better than an error card. A view switch
+			// that had nothing saved is different: keep the old tab selected and
+			// say why, instead of leaving the new tab under a permanent sweep.
+			if (!refresh && hasCached) {
+				if (
+					projectBoard &&
+					targetViewNumber !== null &&
+					targetViewNumber !== projectBoard.activeView.number
+				) {
+					projectViewNumber =
+						projectBoard.activeView.number > 0 ? projectBoard.activeView.number : null;
+					boardError = boardErrorMessage(err, 'Could not load the project view.');
+				} else {
+					console.warn('Could not refresh the project view; keeping the saved copy.', err);
+				}
+				boardRevalidating = false;
+				return;
+			}
+			if (prefetch && view !== 'board') {
+				console.warn('Could not prepare the project board.', err);
+				return;
+			}
+			boardRevalidating = false;
 			boardError = boardErrorMessage(err, 'Could not load the project view.');
 			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
 		} finally {
 			if (ticket === boardRequestId) {
 				boardLoading = false;
 				boardRefreshing = false;
+				boardRevalidating = false;
+				loadingBoardKey = null;
 			}
 		}
 	}
@@ -564,13 +724,13 @@
 		projectsFor = null;
 		projectsRequestId += 1;
 		boardRequestId += 1;
+		loadingBoardKey = null;
 		projectsLoading = false;
 		boardLoading = false;
-		if (projects.length > 0 && selectedProjectId) {
-			void loadSelectedProject(selectedProjectId, true, projectViewNumber);
-			return;
-		}
-		void ensureProjects();
+		boardRevalidating = false;
+		// A retry is a full recovery: refresh the project listing too, so a
+		// deleted/relinked project or a newly added one is picked up.
+		void ensureProjects(false, true);
 	}
 
 	async function moveBoardItem(
@@ -580,6 +740,7 @@
 	): Promise<void> {
 		const board = projectBoard;
 		if (!board) return;
+		cancelBoardLoad();
 		const next = withItemOption(board, item.id, field, option);
 		projectBoard = next;
 		writeProjectBoardCache(next);
@@ -614,6 +775,7 @@
 		const board = projectBoard;
 		const context = drawerProject;
 		if (!board || !context) return;
+		cancelBoardLoad();
 		await removeProjectItem(board.id, context.itemId);
 		if (projectBoard !== board) return;
 		const next = withoutProjectItem(board, context.itemId);
@@ -702,6 +864,7 @@
 	}): Promise<void> {
 		const board = projectBoard;
 		if (!board || !repositoryId) throw new Error('Open a project board first.');
+		cancelBoardLoad();
 		const { field, option } = resolveBoardColumn(input.optionId);
 		const created = await createIssueInProject({
 			repositoryId,
@@ -726,6 +889,7 @@
 	async function addExistingToBoard(issueNumber: number, optionId: string | null): Promise<void> {
 		const board = projectBoard;
 		if (!board) throw new Error('Open a project board first.');
+		cancelBoardLoad();
 		const issue = boardDialogIssues.find((entry) => entry.number === issueNumber);
 		if (!issue) throw new Error('That issue is not available in this view.');
 		const { field, option } = resolveBoardColumn(optionId);
@@ -1002,6 +1166,7 @@
 	 * updated in the project cache instead of the repository cache.
 	 */
 	function applyIssueUpdate(update: IssueUpdate): void {
+		cancelBoardLoad();
 		const dataIssue = data ? findIssueIn(data, update.number) : null;
 		const boardItem =
 			projectBoard?.items.find((item) => item.issue?.number === update.number) ?? null;
@@ -1098,6 +1263,7 @@
 		layoutRevision += 1;
 		projectsRequestId += 1;
 		boardRequestId += 1;
+		loadingBoardKey = null;
 		projects = [];
 		projectBoard = null;
 		selectedProjectId = '';
@@ -1107,7 +1273,10 @@
 		projectsLoading = false;
 		boardLoading = false;
 		boardRefreshing = false;
+		boardRevalidating = false;
 		boardError = null;
+		clearProjectBoardCache();
+		clearProjectListingCache();
 		updateUrlState();
 		await load(scope);
 	}
@@ -1353,10 +1522,12 @@
 					activeViewNumber={projectViewNumber}
 					loading={projectsLoading || boardLoading}
 					refreshing={boardRefreshing}
+					revalidating={boardRevalidating}
 					progress={boardProgress}
 					error={boardError}
 					configured={session.configured}
 					signedIn={session.user !== null}
+					sessionLoading={session.loading}
 					canReadProjects={boardAccess}
 					canWriteProjects={canWriteBoard}
 					{canCreateIssues}
@@ -1365,6 +1536,7 @@
 					allIssues={boardDialogIssues}
 					onprojectchange={changeProject}
 					onviewchange={changeProjectView}
+					onprefetchview={prefetchProjectView}
 					onreorderviews={reorderProjectViews}
 					onretry={retryBoard}
 					onrefresh={refreshBoard}

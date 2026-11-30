@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
-	import { MediaQuery } from 'svelte/reactivity';
+	import { MediaQuery, SvelteSet } from 'svelte/reactivity';
 	import { fade, fly } from 'svelte/transition';
 	import { resolve } from '$app/paths';
 	import { groupFieldForView, uniqueIterations, primaryIteration } from '#lib/github';
@@ -32,10 +32,14 @@
 		activeViewNumber: number | null;
 		loading: boolean;
 		refreshing: boolean;
+		/** A saved board is on screen while the network copy is revalidated. */
+		revalidating: boolean;
 		progress: string;
 		error: string | null;
 		configured: boolean;
 		signedIn: boolean;
+		/** The session request is still in flight; don't flash the sign-in card. */
+		sessionLoading: boolean;
 		canReadProjects: boolean;
 		canWriteProjects: boolean;
 		canCreateIssues: boolean;
@@ -46,6 +50,8 @@
 		allIssues: IssueRecord[];
 		onprojectchange: (projectId: string) => void;
 		onviewchange: (viewNumber: number) => void;
+		/** Warm a tab on hover/focus so selecting it is a cache hit. */
+		onprefetchview: (viewNumber: number) => void | Promise<void>;
 		onreorderviews: (order: number[]) => void;
 		onretry: () => void;
 		onrefresh: () => void;
@@ -68,10 +74,12 @@
 		activeViewNumber,
 		loading,
 		refreshing,
+		revalidating,
 		progress,
 		error,
 		configured,
 		signedIn,
+		sessionLoading,
 		canReadProjects,
 		canWriteProjects,
 		canCreateIssues,
@@ -80,6 +88,7 @@
 		allIssues,
 		onprojectchange,
 		onviewchange,
+		onprefetchview,
 		onreorderviews,
 		onretry,
 		onrefresh,
@@ -171,6 +180,9 @@
 	let tabScrollTimer: number | null = null;
 	let tabClearTimer: number | null = null;
 	let lastTabX = 0;
+	let viewPrefetchTimer: number | null = null;
+	/** Views already warmed (or being warmed) by hovering/focusing a tab. */
+	const prefetchedViews = new SvelteSet<number>();
 
 	let tabIndicatorX = $state(0);
 	let tabIndicatorWidth = $state(0);
@@ -183,9 +195,13 @@
 	);
 	let liveStatus = $derived.by(() => {
 		if (movingItemId) return 'Moving card on GitHub…';
-		if (!isViewSwitching) return '';
-		const name = board?.views.find((view) => view.number === selectedViewNumber)?.name ?? 'view';
-		return `Loading ${name}…`;
+		if (isViewSwitching) {
+			const name = board?.views.find((view) => view.number === selectedViewNumber)?.name ?? 'view';
+			return `Loading ${name}…`;
+		}
+		if (revalidating) return 'Updating this view from GitHub…';
+		if (refreshing) return 'Refreshing the project from GitHub…';
+		return '';
 	});
 	let hiddenItems = $derived(
 		board ? board.skippedDrafts + board.skippedPullRequests + board.skippedRedacted : 0
@@ -290,6 +306,16 @@
 		window.addEventListener('resize', onResize);
 		void document.fonts?.ready.then(onResize);
 		return () => window.removeEventListener('resize', onResize);
+	});
+
+	// View numbers restart per project; a warm-up done for project A must not
+	// suppress warming the same tab number in project B.
+	let prefetchedBoardId: string | null = null;
+	$effect(() => {
+		const id = board?.id ?? null;
+		if (id === prefetchedBoardId) return;
+		prefetchedBoardId = id;
+		prefetchedViews.clear();
 	});
 
 	function issueFor(item: ProjectItemRecord): IssueRecord {
@@ -729,6 +755,30 @@
 		moveView(view, event.key === 'ArrowLeft' ? -1 : 1);
 	}
 
+	/**
+	 * Hovering or focusing a tab is a strong signal that it is the next view.
+	 * Fetching it now means the click itself reads from the in-memory cache.
+	 */
+	function scheduleViewPrefetch(view: ProjectView): void {
+		if (view.number === selectedViewNumber || prefetchedViews.has(view.number)) return;
+		if (viewPrefetchTimer !== null) window.clearTimeout(viewPrefetchTimer);
+		viewPrefetchTimer = window.setTimeout(() => {
+			viewPrefetchTimer = null;
+			if (view.number === selectedViewNumber || prefetchedViews.has(view.number)) return;
+			prefetchedViews.add(view.number);
+			void Promise.resolve(onprefetchview(view.number)).catch(() => {
+				// Let a later hover retry a failed warm-up.
+				prefetchedViews.delete(view.number);
+			});
+		}, 140);
+	}
+
+	function cancelViewPrefetch(): void {
+		if (viewPrefetchTimer === null) return;
+		window.clearTimeout(viewPrefetchTimer);
+		viewPrefetchTimer = null;
+	}
+
 	onDestroy(() => {
 		cleanupCardListeners();
 		cleanupTabListeners();
@@ -737,6 +787,7 @@
 		if (suppressTabClickTimer !== null) window.clearTimeout(suppressTabClickTimer);
 		if (tabClearTimer !== null) window.clearTimeout(tabClearTimer);
 		if (ghostClearTimer !== null) window.clearTimeout(ghostClearTimer);
+		cancelViewPrefetch();
 		document.documentElement.classList.remove('card-dragging', 'tab-dragging');
 	});
 
@@ -799,7 +850,9 @@
 </script>
 
 <div class="project-board">
-	{#if !signedIn}
+	{#if sessionLoading && !board}
+		<LoadingState title="Opening project board" step="Checking your GitHub session…" />
+	{:else if !signedIn}
 		<div class="board-state">
 			<div class="state-card">
 				<span class="state-mark"><Icon name="board" size={22} /></span>
@@ -856,7 +909,7 @@
 				</div>
 			</div>
 		</div>
-	{:else if error}
+	{:else if error && !board}
 		<div class="board-state">
 			<div class="state-card">
 				<span class="state-mark is-error"><Icon name="alert" size={22} /></span>
@@ -1010,9 +1063,14 @@
 							aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
 							data-view-tab={view.number}
 							title={`${view.name} · drag or Alt+←/→ to reorder (saved in this browser)`}
+							onpointerenter={(event) => {
+								if (event.pointerType !== 'touch') scheduleViewPrefetch(view);
+							}}
 							onpointerdown={(event) => startTabPointer(event, view)}
 							onkeydown={(event) => handleTabKeydown(event, view)}
+							onfocus={() => scheduleViewPrefetch(view)}
 							onclick={() => {
+								cancelViewPrefetch();
 								if (suppressTabClick || tabDrag) return;
 								onviewchange(view.number);
 							}}
@@ -1056,6 +1114,15 @@
 								Filter not applied
 							</span>
 						{/if}
+						{#if board.stale}
+							<span
+								class="view-hidden"
+								title="GitHub could not be reached. Showing the last saved copy of this view."
+							>
+								<Icon name="info" size={11} />
+								Saved copy
+							</span>
+						{/if}
 						{#if hiddenItems > 0}
 							<span class="view-hidden" title={hiddenCopy}>
 								<Icon name="info" size={11} />
@@ -1071,13 +1138,20 @@
 					</span>
 				</div>
 
-				{#if isViewSwitching}
+				{#if isViewSwitching || revalidating}
 					<span class="view-progress" aria-hidden="true"><span></span></span>
 				{/if}
 			</div>
 		</header>
 
 		<span class="sr-only" role="status" aria-live="polite">{liveStatus}</span>
+
+		{#if error}
+			<p class="board-note is-warning" role="alert">
+				{error}
+				<button type="button" class="state-inline-link" onclick={onretry}>Retry</button>
+			</p>
+		{/if}
 
 		{#if moveError}
 			<div class="board-toast-anchor">
