@@ -168,11 +168,11 @@
 </script>
 
 <svelte:head>
-	<title>unblock — GitHub issue dependencies</title>
+	<title>unblock — GitHub issue dependencies and project boards</title>
 	<meta name="theme-color" content="#f5f2ee" />
 	<meta
 		name="description"
-		content="Paste a public GitHub repository to see its issues, the blockers GitHub records between them, and the pull requests attached to each."
+		content="Paste a public GitHub repository to see its issues, the blockers GitHub records between them, the pull requests attached to each, and its GitHub Projects board."
 	/>
 </svelte:head>
 
@@ -214,7 +214,7 @@
 			<h1>See what’s blocking your GitHub issues.</h1>
 			<p class="lede">
 				Paste a repository to see its issues, the blockers GitHub records between them, and the pull
-				requests attached to each.
+				requests attached to each. Sign in to open its GitHub Projects board and work the cards.
 			</p>
 
 			<form
