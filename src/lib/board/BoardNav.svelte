@@ -16,11 +16,19 @@
 	import Drawer from '#lib/ui/Drawer.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 
-	type MenuId = 'scope' | 'milestone' | 'iteration' | 'assignee' | 'stats' | 'account';
+	type MenuId = 'view' | 'scope' | 'milestone' | 'iteration' | 'assignee' | 'stats' | 'account';
+
+	interface BoardViewCounts {
+		items: number;
+		views: number;
+		fields: number;
+		groups: number;
+	}
 
 	interface Props {
 		owner: string;
 		repo: string;
+		view: 'graph' | 'board';
 		scope: FetchScope;
 		milestones: string[];
 		iterations: string[];
@@ -29,6 +37,7 @@
 		options: FilterOptions;
 		projectIterations: ProjectIterations;
 		counts: BoardCounts | null;
+		boardCounts?: BoardViewCounts | null;
 		warnings: string[];
 		loading: boolean;
 		refreshing: boolean;
@@ -36,6 +45,7 @@
 		updatedAt: string | null;
 		authNext: string;
 		onscopechange: (scope: FetchScope) => void;
+		onviewchange: (view: 'graph' | 'board') => void;
 		onmilestoneschange: (value: string[]) => void;
 		oniterationschange: (value: string[]) => void;
 		onassigneeschange: (value: string[]) => void;
@@ -50,6 +60,7 @@
 	let {
 		owner,
 		repo,
+		view,
 		scope,
 		milestones,
 		iterations,
@@ -58,6 +69,7 @@
 		options,
 		projectIterations,
 		counts,
+		boardCounts = null,
 		warnings,
 		loading,
 		refreshing,
@@ -72,7 +84,8 @@
 		onrefresh,
 		onsignout,
 		issueIndex = [],
-		onissueselect
+		onissueselect,
+		onviewchange
 	}: Props = $props();
 
 	const MENU_GAP = 14;
@@ -147,6 +160,22 @@
 	}
 
 	let scopeValue = $derived(scope === 'open' ? 'Open issues' : 'All issues');
+	let viewValue = $derived(view === 'board' ? 'Board' : 'Dependencies');
+	let overviewStats = $derived(
+		view === 'board'
+			? [
+					{ label: 'Items', value: boardCounts?.items ?? '—' },
+					{ label: 'Views', value: boardCounts?.views ?? '—' },
+					{ label: 'Fields', value: boardCounts?.fields ?? '—' },
+					{ label: 'Groups', value: boardCounts?.groups ?? '—' }
+				]
+			: [
+					{ label: 'Issues', value: counts?.issues ?? '—' },
+					{ label: 'Dependencies', value: counts?.edges ?? '—' },
+					{ label: 'Chains', value: counts?.chains ?? '—' },
+					{ label: 'Independent', value: counts?.independent ?? '—' }
+				]
+	);
 	let milestoneValue = $derived(
 		selectionSummary(milestones, options.milestones, 'All milestones', 'milestones')
 	);
@@ -242,6 +271,8 @@
 	}
 	let menuTitle = $derived.by(() => {
 		switch (shownMenu) {
+			case 'view':
+				return 'View';
 			case 'scope':
 				return 'Scope';
 			case 'milestone':
@@ -408,6 +439,11 @@
 
 	function chooseScope(value: FetchScope): void {
 		onscopechange(value);
+		closeMenu();
+	}
+
+	function chooseView(value: 'graph' | 'board'): void {
+		onviewchange(value);
 		closeMenu();
 	}
 
@@ -599,22 +635,12 @@
 				<div class="rail-overview-wrap" inert={railCollapsed}>
 					<div class="rail-overview" role="region" aria-label="Board summary">
 						<dl class="overview-grid">
-							<div class="overview-stat">
-								<dt>Issues</dt>
-								<dd>{counts?.issues ?? '—'}</dd>
-							</div>
-							<div class="overview-stat">
-								<dt>Dependencies</dt>
-								<dd>{counts?.edges ?? '—'}</dd>
-							</div>
-							<div class="overview-stat">
-								<dt>Chains</dt>
-								<dd>{counts?.chains ?? '—'}</dd>
-							</div>
-							<div class="overview-stat">
-								<dt>Independent</dt>
-								<dd>{counts?.independent ?? '—'}</dd>
-							</div>
+							{#each overviewStats as stat (stat.label)}
+								<div class="overview-stat">
+									<dt>{stat.label}</dt>
+									<dd>{stat.value}</dd>
+								</div>
+							{/each}
 						</dl>
 						<button
 							type="button"
@@ -703,103 +729,127 @@
 				</div>
 
 				<div class="rail-group">
-					<h2 class="rail-section">Filters</h2>
+					<h2 class="rail-section">View</h2>
 
 					<button
 						type="button"
 						class="rail-item"
-						class:is-open={menu === 'scope'}
+						class:is-open={menu === 'view'}
 						aria-haspopup="dialog"
-						aria-expanded={menu === 'scope'}
-						aria-label={`Issues shown: ${scopeValue}. Change scope`}
-						title={railHint ? `Scope · ${scopeValue}` : undefined}
-						onclick={(event) => toggleMenu('scope', event.currentTarget)}
+						aria-expanded={menu === 'view'}
+						aria-label={`View: ${viewValue}. Change view`}
+						title={railHint ? `View · ${viewValue}` : undefined}
+						onclick={(event) => toggleMenu('view', event.currentTarget)}
 					>
 						<span class="rail-icon">
-							<Icon name="circle-dot" />
-							<span class="rail-dot" class:is-on={scope === 'all'}></span>
+							<Icon name={view === 'board' ? 'board' : 'network'} />
 						</span>
-						<span class="rail-label">Scope</span>
-						<span class="rail-value">{scopeValue}</span>
+						<span class="rail-label">Layout</span>
+						<span class="rail-value">{viewValue}</span>
 						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
-					</button>
-
-					<button
-						type="button"
-						class="rail-item"
-						class:is-open={menu === 'milestone'}
-						aria-haspopup="dialog"
-						aria-expanded={menu === 'milestone'}
-						aria-label={`Milestone: ${milestoneValue}. Change milestone filter`}
-						title={railHint ? `Milestone · ${milestoneValue}` : undefined}
-						onclick={(event) => toggleMenu('milestone', event.currentTarget)}
-					>
-						<span class="rail-icon">
-							<Icon name="flag" />
-							<span class="rail-dot" class:is-on={milestones.length > 0}></span>
-						</span>
-						<span class="rail-label">Milestone</span>
-						<span class="rail-value">{milestoneValue}</span>
-						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
-					</button>
-
-					<button
-						type="button"
-						class="rail-item"
-						class:is-open={menu === 'iteration'}
-						aria-haspopup="dialog"
-						aria-expanded={menu === 'iteration'}
-						aria-label={`Iteration: ${iterationValue}. Change iteration filter`}
-						title={railHint ? `Iteration · ${iterationValue}` : undefined}
-						onclick={(event) => toggleMenu('iteration', event.currentTarget)}
-					>
-						<span class="rail-icon">
-							<Icon name="iteration" />
-							<span class="rail-dot" class:is-on={iterations.length > 0}></span>
-						</span>
-						<span class="rail-label">Iteration</span>
-						<span class="rail-value">{iterationValue}</span>
-						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
-					</button>
-
-					<button
-						type="button"
-						class="rail-item"
-						class:is-open={menu === 'assignee'}
-						aria-haspopup="dialog"
-						aria-expanded={menu === 'assignee'}
-						aria-label={`Assignee: ${assigneeValue}. Change assignee filter`}
-						title={railHint ? `Assignee · ${assigneeValue}` : undefined}
-						onclick={(event) => toggleMenu('assignee', event.currentTarget)}
-					>
-						<span class="rail-icon">
-							<Icon name="user" />
-							<span class="rail-dot" class:is-on={assignees.length > 0}></span>
-						</span>
-						<span class="rail-label">Assignee</span>
-						<span class="rail-value">{assigneeValue}</span>
-						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
-					</button>
-
-					<button
-						type="button"
-						class="rail-item"
-						aria-pressed={hasOpenPR}
-						aria-label={`Only issues with open pull requests: ${hasOpenPR ? 'on' : 'off'}`}
-						title={railHint ? `Pull requests · ${hasOpenPR ? 'Only open' : 'Any'}` : undefined}
-						onclick={() => onhasprchange(!hasOpenPR)}
-					>
-						<span class="rail-icon">
-							<Icon name="git-pull-request" />
-							<span class="rail-dot" class:is-on={hasOpenPR}></span>
-						</span>
-						<span class="rail-label">Pull requests</span>
-						<span class="rail-value">{hasOpenPR ? 'Only open' : 'Any'}</span>
-						<span class="rail-switch" class:is-on={hasOpenPR} aria-hidden="true">
-							<span></span>
-						</span>
 					</button>
 				</div>
+
+				{#if view === 'graph'}
+					<div class="rail-group">
+						<h2 class="rail-section">Filters</h2>
+
+						<button
+							type="button"
+							class="rail-item"
+							class:is-open={menu === 'scope'}
+							aria-haspopup="dialog"
+							aria-expanded={menu === 'scope'}
+							aria-label={`Issues shown: ${scopeValue}. Change scope`}
+							title={railHint ? `Scope · ${scopeValue}` : undefined}
+							onclick={(event) => toggleMenu('scope', event.currentTarget)}
+						>
+							<span class="rail-icon">
+								<Icon name="circle-dot" />
+								<span class="rail-dot" class:is-on={scope === 'all'}></span>
+							</span>
+							<span class="rail-label">Scope</span>
+							<span class="rail-value">{scopeValue}</span>
+							<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
+						</button>
+
+						<button
+							type="button"
+							class="rail-item"
+							class:is-open={menu === 'milestone'}
+							aria-haspopup="dialog"
+							aria-expanded={menu === 'milestone'}
+							aria-label={`Milestone: ${milestoneValue}. Change milestone filter`}
+							title={railHint ? `Milestone · ${milestoneValue}` : undefined}
+							onclick={(event) => toggleMenu('milestone', event.currentTarget)}
+						>
+							<span class="rail-icon">
+								<Icon name="flag" />
+								<span class="rail-dot" class:is-on={milestones.length > 0}></span>
+							</span>
+							<span class="rail-label">Milestone</span>
+							<span class="rail-value">{milestoneValue}</span>
+							<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
+						</button>
+
+						<button
+							type="button"
+							class="rail-item"
+							class:is-open={menu === 'iteration'}
+							aria-haspopup="dialog"
+							aria-expanded={menu === 'iteration'}
+							aria-label={`Iteration: ${iterationValue}. Change iteration filter`}
+							title={railHint ? `Iteration · ${iterationValue}` : undefined}
+							onclick={(event) => toggleMenu('iteration', event.currentTarget)}
+						>
+							<span class="rail-icon">
+								<Icon name="iteration" />
+								<span class="rail-dot" class:is-on={iterations.length > 0}></span>
+							</span>
+							<span class="rail-label">Iteration</span>
+							<span class="rail-value">{iterationValue}</span>
+							<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
+						</button>
+
+						<button
+							type="button"
+							class="rail-item"
+							class:is-open={menu === 'assignee'}
+							aria-haspopup="dialog"
+							aria-expanded={menu === 'assignee'}
+							aria-label={`Assignee: ${assigneeValue}. Change assignee filter`}
+							title={railHint ? `Assignee · ${assigneeValue}` : undefined}
+							onclick={(event) => toggleMenu('assignee', event.currentTarget)}
+						>
+							<span class="rail-icon">
+								<Icon name="user" />
+								<span class="rail-dot" class:is-on={assignees.length > 0}></span>
+							</span>
+							<span class="rail-label">Assignee</span>
+							<span class="rail-value">{assigneeValue}</span>
+							<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
+						</button>
+
+						<button
+							type="button"
+							class="rail-item"
+							aria-pressed={hasOpenPR}
+							aria-label={`Only issues with open pull requests: ${hasOpenPR ? 'on' : 'off'}`}
+							title={railHint ? `Pull requests · ${hasOpenPR ? 'Only open' : 'Any'}` : undefined}
+							onclick={() => onhasprchange(!hasOpenPR)}
+						>
+							<span class="rail-icon">
+								<Icon name="git-pull-request" />
+								<span class="rail-dot" class:is-on={hasOpenPR}></span>
+							</span>
+							<span class="rail-label">Pull requests</span>
+							<span class="rail-value">{hasOpenPR ? 'Only open' : 'Any'}</span>
+							<span class="rail-switch" class:is-on={hasOpenPR} aria-hidden="true">
+								<span></span>
+							</span>
+						</button>
+					</div>
+				{/if}
 
 				<div class="rail-actions">
 					<button
@@ -949,7 +999,36 @@
 {/if}
 
 {#snippet menuOptions()}
-	{#if shownMenu === 'scope'}
+	{#if shownMenu === 'view'}
+		<div class="menu-list" role="radiogroup" aria-label="View options">
+			<label class="menu-option">
+				<input
+					type="radio"
+					class="menu-check menu-check-radio"
+					name="board-view"
+					checked={view === 'graph'}
+					onchange={() => chooseView('graph')}
+				/>
+				<span class="option-copy">
+					<span class="option-label">Dependencies</span>
+					<span class="option-hint">Blocking graph with linked pull requests</span>
+				</span>
+			</label>
+			<label class="menu-option">
+				<input
+					type="radio"
+					class="menu-check menu-check-radio"
+					name="board-view"
+					checked={view === 'board'}
+					onchange={() => chooseView('board')}
+				/>
+				<span class="option-copy">
+					<span class="option-label">Board</span>
+					<span class="option-hint">GitHub Projects board with draggable cards</span>
+				</span>
+			</label>
+		</div>
+	{:else if shownMenu === 'scope'}
 		<div class="menu-list" role="radiogroup" aria-label="Scope options">
 			<label class="menu-option">
 				<input

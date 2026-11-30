@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
-	import { replaceState } from '$app/navigation';
+	import { onDestroy, tick, untrack } from 'svelte';
+	import { SvelteURLSearchParams } from 'svelte/reactivity';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { Edge } from '@xyflow/svelte';
@@ -11,18 +12,43 @@
 	import BoardCanvas from '#lib/board/BoardCanvas.svelte';
 	import BoardNav from '#lib/board/BoardNav.svelte';
 	import IssueDrawer from '#lib/board/IssueDrawer.svelte';
+	import ProjectBoardView from '#lib/board/ProjectBoard.svelte';
 	import RefreshNotice from '#lib/board/RefreshNotice.svelte';
 	import { authFailureMessage } from '#lib/auth/messages.ts';
 	import { cleanNext } from '#lib/auth/next.ts';
-	import { session, canReadProjects } from '#lib/auth/session.svelte.ts';
+	import {
+		canReadProjects,
+		canWriteIssues,
+		canWriteProjects,
+		session
+	} from '#lib/auth/session.svelte.ts';
 	import {
 		GithubError,
+		addIssueToProject,
 		buildSnapshot,
 		clearOtherRepoEntries,
+		clearProjectBoardCache,
+		clearProjectItemOption,
+		createIssueInProject,
 		diffRepo,
+		groupFieldForView,
+		loadProjectBoard,
 		loadRepo,
+		loadRepoProjects,
+		orderProjectViews,
+		projectFieldById,
+		readProjectSelection,
+		readProjectViewOrder,
 		readSnapshot,
+		removeProjectItem,
 		repoCacheKey,
+		setProjectItemOption,
+		withItemOption,
+		withProjectItem,
+		withoutProjectItem,
+		writeProjectBoardCache,
+		writeProjectSelection,
+		writeProjectViewOrder,
 		writeRepoCache,
 		writeSnapshot
 	} from '#lib/github';
@@ -34,6 +60,12 @@
 		GithubErrorKind,
 		IssueRecord,
 		IssueUpdate,
+		ProjectBoard,
+		ProjectField,
+		ProjectFieldOption,
+		ProjectItemContext,
+		ProjectItemRecord,
+		ProjectSummary,
 		RepoData,
 		RepoDiff
 	} from '#lib/github';
@@ -55,12 +87,21 @@
 		kind: GithubErrorKind | null;
 	}
 
+	type BoardView = 'graph' | 'board';
+
 	let { params }: { params: PageParams } = $props();
 
 	let owner = $derived(params.owner);
 	let repo = $derived(params.repo);
 	const initialScope: FetchScope = page.url.searchParams.get('scope') === 'all' ? 'all' : 'open';
+	const initialView: BoardView = page.url.searchParams.get('view') === 'board' ? 'board' : 'graph';
+	const requestedProjectNumber = Number(page.url.searchParams.get('project')) || null;
+	const requestedViewNumber = Number(page.url.searchParams.get('pview')) || null;
+	let pendingRequestedProject: number | null = requestedProjectNumber;
+	let pendingRequestedView: number | null = requestedViewNumber;
+	const storedProject = readProjectSelection(page.params.owner ?? '', page.params.repo ?? '');
 
+	let view = $state<BoardView>(initialView);
 	let scope = $state<FetchScope>(initialScope);
 	let data = $state<RepoData | null>(null);
 	let loading = $state(true);
@@ -83,20 +124,176 @@
 		null
 	);
 
+	let projects = $state.raw<ProjectSummary[]>([]);
+	let repositoryId = $state('');
+	let projectBoard = $state.raw<ProjectBoard | null>(null);
+	let selectedProjectId = $state(storedProject?.projectId ?? '');
+	let projectViewNumber = $state<number | null>(
+		requestedViewNumber ?? storedProject?.viewNumber ?? null
+	);
+	let projectsLoading = $state(false);
+	let boardLoading = $state(false);
+	let boardRefreshing = $state(false);
+	let boardProgress = $state('');
+	let boardError = $state<string | null>(null);
+	let projectsFor: string | null = null;
+	let projectsRequestId = 0;
+	let boardRequestId = 0;
+
 	let options = $derived(
 		data ? filterOptions(data) : { milestones: [], assignees: [], iterations: [] }
 	);
-	let issueIndex = $derived(
-		data
+	let issueIndex = $derived.by(() => {
+		if (view === 'board' && projectBoard) {
+			return projectBoard.items.flatMap((item) =>
+				item.issue
+					? [{ number: item.issue.number, title: item.issue.title, state: item.issue.state }]
+					: []
+			);
+		}
+		return data
 			? data.issues.map((issue) => ({
 					number: issue.number,
 					title: issue.title,
 					state: issue.state
 				}))
-			: []
+			: [];
+	});
+	let boardAccess = $derived(session.user !== null && canReadProjects(session.user.scopes));
+	let canWriteBoard = $derived(session.user !== null && canWriteProjects(session.user.scopes));
+	let canCreateIssues = $derived(session.user !== null && canWriteIssues(session.user.scopes));
+
+	/**
+	 * A board item carries its own issue payload, but the repository fetch has
+	 * the richer dependency/linked-PR data. Prefer the repository record and
+	 * overlay fresh board fields.
+	 */
+	function mergeBoardIssue(base: IssueRecord, incoming: IssueRecord): IssueRecord {
+		const useIncoming = incoming.updatedAt >= base.updatedAt;
+		const newer = useIncoming
+			? incoming
+			: {
+					...base,
+					// The repository fetch has the richer dependency/PR data; only
+					// the fields both sources carry are taken from the newer record.
+					blockedBy: base.blockedBy,
+					blocks: base.blocks,
+					linkedPRs: base.linkedPRs,
+					inScope: base.inScope,
+					prScan: base.prScan
+				};
+		return {
+			...base,
+			title: newer.title || base.title,
+			state: newer.state,
+			body: newer.body,
+			updatedAt: newer.updatedAt,
+			closedAt: newer.closedAt,
+			assignees: newer.assignees,
+			labels: newer.labels,
+			milestone: newer.milestone,
+			iterations: newer.iterations,
+			comments: Math.max(incoming.comments, base.comments),
+			reactions: newer.reactions ?? base.reactions,
+			blockedBy: base.blockedBy,
+			blocks: base.blocks,
+			linkedPRs: base.linkedPRs,
+			inScope: base.inScope,
+			prScan: base.prScan
+		};
+	}
+
+	let boardIssueMap = $derived.by(() => {
+		const map: Record<number, IssueRecord> = {};
+		if (data) {
+			for (const issue of data.issues) map[issue.number] = issue;
+			for (const issue of data.referencedIssues) map[issue.number] = issue;
+		}
+		for (const item of projectBoard?.items ?? []) {
+			if (!item.issue) continue;
+			const base = map[item.issue.number];
+			map[item.issue.number] = base ? mergeBoardIssue(base, item.issue) : item.issue;
+		}
+		return map;
+	});
+	let drawerData = $derived.by((): RepoData | null => {
+		const values = Object.values(boardIssueMap);
+		if (!data) {
+			if (!projectBoard || values.length === 0) return null;
+			// The project can finish loading before the repository fetch. Board
+			// items already carry everything the drawer needs, so let it open
+			// instead of making the first card click a no-op.
+			return {
+				owner,
+				repo,
+				scope,
+				issues: values,
+				referencedIssues: [],
+				edges: [],
+				prs: {},
+				meta: {
+					nameWithOwner: `${owner}/${repo}`,
+					scope,
+					source: 'graphql',
+					requestCount: 0,
+					rateLimit: null,
+					totalIssues: values.length,
+					truncatedIssues: false,
+					prLinkDetection: 'Project board item data',
+					nativeRelationships: 'used',
+					projectIterations: 'used',
+					warnings: [],
+					fetchDurationMs: 0,
+					fetchedAt: projectBoard.fetchedAt,
+					fromCache: projectBoard.fromCache
+				}
+			};
+		}
+		if (values.length === 0) return data;
+		return { ...data, issues: values };
+	});
+	let boardCardIssues = $derived(
+		(projectBoard?.items ?? []).flatMap((item) =>
+			item.issue ? [boardIssueMap[item.issue.number] ?? item.issue] : []
+		)
 	);
+	let boardDialogIssues = $derived.by(() => {
+		const map: Record<number, IssueRecord> = {};
+		if (data) {
+			for (const issue of data.issues) map[issue.number] = issue;
+			for (const issue of data.referencedIssues) map[issue.number] = issue;
+		}
+		for (const item of projectBoard?.items ?? []) {
+			if (item.issue) map[item.issue.number] = item.issue;
+		}
+		return Object.values(map).sort((a, b) => b.number - a.number);
+	});
+	let boardCounts = $derived.by(() => {
+		if (!projectBoard) return null;
+		const field = groupFieldForView(projectBoard.fields, projectBoard.activeView);
+		return {
+			items: projectBoard.items.length,
+			views: projectBoard.views.length,
+			fields: projectBoard.fieldDefinitions.length,
+			groups: field ? field.options.length + 1 : 0
+		};
+	});
+	let drawerProject = $derived.by((): ProjectItemContext | null => {
+		if (!projectBoard || !drawerIssue) return null;
+		const item = projectBoard.items.find((entry) => entry.issue?.number === drawerIssue?.number);
+		if (!item) return null;
+		return {
+			projectId: projectBoard.id,
+			projectTitle: projectBoard.title,
+			projectUrl: projectBoard.url,
+			itemId: item.id,
+			fields: projectBoard.fields,
+			values: item.fields
+		};
+	});
 	let projectIterations = $derived(data?.meta.projectIterations ?? 'no-access');
-	let authNext = $derived(page.url.pathname + page.url.search);
+	let currentUrl = $derived(page.shallow?.url ?? page.url);
+	let authNext = $derived(currentUrl.pathname + currentUrl.search);
 	let authFailed = $state(page.url.searchParams.get('auth') === 'error');
 	let authFailReason = $state(page.url.searchParams.get('reason'));
 	let authFailureText = $derived(authFailureMessage(authFailReason));
@@ -131,10 +328,13 @@
 	let requestId = 0;
 	let rebuildId = 0;
 	let filterTimer: ReturnType<typeof setTimeout> | null = null;
+	let alive = true;
 
 	// Checkbox lists can change several times in a row. Coalesce them so ELK
 	// lays the board out once after the last toggle instead of once per click.
 	function scheduleRebuild(): void {
+		// Board columns re-filter reactively; ELK is only for the dependency view.
+		if (view === 'board') return;
 		if (filterTimer !== null) clearTimeout(filterTimer);
 		filterTimer = setTimeout(() => {
 			filterTimer = null;
@@ -149,12 +349,411 @@
 		}
 	}
 
-	onDestroy(cancelScheduledRebuild);
+	onDestroy(() => {
+		alive = false;
+		cancelScheduledRebuild();
+	});
+
+	$effect(() => {
+		const login = session.user?.login ?? null;
+		if (view !== 'board' || !login || !boardAccess) return;
+		untrack(() => void ensureProjects());
+	});
 
 	$effect(() => {
 		const targetScope = scope;
 		void load(targetScope);
 	});
+
+	function boardErrorMessage(err: unknown, fallback: string): string {
+		return err instanceof GithubError ? err.message : fallback;
+	}
+
+	function updateUrlState(): void {
+		if (!alive) return;
+		const params = new SvelteURLSearchParams(currentUrl.search);
+		params.delete('auth');
+		params.delete('reason');
+		params.set('scope', scope);
+		if (view === 'board') {
+			params.set('view', 'board');
+			if (projects.length > 0) {
+				const project = projects.find((entry) => entry.id === selectedProjectId);
+				if (project) params.set('project', String(project.number));
+				else params.delete('project');
+			}
+			if (projectViewNumber !== null && projectViewNumber > 0) {
+				params.set('pview', String(projectViewNumber));
+			} else {
+				params.delete('pview');
+			}
+		} else {
+			params.delete('view');
+			params.delete('project');
+			params.delete('pview');
+		}
+		const search = params.toString();
+		const next = `${currentUrl.pathname}${search ? `?${search}` : ''}`;
+		const current = `${currentUrl.pathname}${currentUrl.search}`;
+		// The URL is built from the route's own pathname, so it is already base-aware.
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		if (next !== current) void goto(next, { state: page.state, shallow: true, replace: true });
+	}
+
+	function changeView(next: BoardView): void {
+		if (next === view) return;
+		view = next;
+		updateUrlState();
+		if (next === 'graph') {
+			void rebuild();
+			return;
+		}
+		if (selectedProjectId && projectBoard?.id !== selectedProjectId) {
+			void loadSelectedProject(selectedProjectId, false);
+		}
+	}
+
+	async function ensureProjects(): Promise<void> {
+		const login = session.user?.login ?? null;
+		if (!login || projectsFor === login) return;
+		projectsFor = login;
+		const id = ++projectsRequestId;
+		projectsLoading = true;
+		boardError = null;
+		boardProgress = 'Loading GitHub projects…';
+		try {
+			const listing = await loadRepoProjects(owner, repo);
+			if (!alive || id !== projectsRequestId || session.user?.login !== login) return;
+			projects = listing.projects;
+			repositoryId = listing.repositoryId;
+			pendingRequestedProject = null;
+			if (listing.projects.length === 0) {
+				selectedProjectId = '';
+				projectBoard = null;
+				return;
+			}
+			const requested =
+				pendingRequestedProject !== null
+					? listing.projects.find((project) => project.number === pendingRequestedProject)
+					: undefined;
+			const stored = readProjectSelection(owner, repo);
+			const preferred =
+				requested?.id ??
+				(selectedProjectId && listing.projects.some((project) => project.id === selectedProjectId)
+					? selectedProjectId
+					: undefined) ??
+				stored?.projectId;
+			const nextProject =
+				listing.projects.find((project) => project.id === preferred)?.id ?? listing.projects[0].id;
+			if (nextProject !== selectedProjectId) {
+				selectedProjectId = nextProject;
+				projectViewNumber =
+					pendingRequestedView ?? (stored?.projectId === nextProject ? stored.viewNumber : null);
+			} else if (pendingRequestedView !== null) {
+				projectViewNumber = pendingRequestedView;
+			}
+			pendingRequestedView = null;
+			// Resolve project and view together; the project-change effect would
+			// otherwise start before the URL's view number is applied.
+			void loadSelectedProject(nextProject, false, projectViewNumber);
+		} catch (err) {
+			if (!alive || id !== projectsRequestId) return;
+			projectsFor = null;
+			boardError = boardErrorMessage(err, 'Could not load the repository projects.');
+			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+		} finally {
+			if (id === projectsRequestId) projectsLoading = false;
+		}
+	}
+
+	async function loadSelectedProject(
+		projectId: string,
+		refresh: boolean,
+		viewNumber: number | null = projectViewNumber
+	): Promise<void> {
+		const ticket = ++boardRequestId;
+		boardLoading = true;
+		boardRefreshing = refresh;
+		boardError = null;
+		boardProgress = refresh ? 'Refreshing project view…' : 'Loading project view…';
+		try {
+			const board = await loadProjectBoard(projectId, owner, repo, {
+				viewNumber,
+				refresh,
+				progress: (message) => {
+					if (ticket === boardRequestId) boardProgress = message;
+				}
+			});
+			if (ticket !== boardRequestId || projectId !== selectedProjectId || !alive) return;
+			projectBoard = {
+				...board,
+				views: orderProjectViews(board.views, readProjectViewOrder(board.id))
+			};
+			projectViewNumber = board.activeView.number > 0 ? board.activeView.number : null;
+			writeProjectSelection(owner, repo, {
+				projectId,
+				viewNumber: projectViewNumber
+			});
+			syncDrawerIssueFromBoard();
+			updateUrlState();
+		} catch (err) {
+			if (ticket !== boardRequestId || !alive) return;
+			boardError = boardErrorMessage(err, 'Could not load the project view.');
+			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+		} finally {
+			if (ticket === boardRequestId) {
+				boardLoading = false;
+				boardRefreshing = false;
+			}
+		}
+	}
+
+	function syncDrawerIssueFromBoard(): void {
+		if (!drawerIssue || !projectBoard) return;
+		const item = projectBoard.items.find((entry) => entry.issue?.number === drawerIssue?.number);
+		if (!item?.issue) return;
+		const base = data ? findIssueIn(data, drawerIssue.number) : null;
+		drawerIssue = base ? mergeBoardIssue(base, item.issue) : item.issue;
+	}
+
+	function changeProject(projectId: string): void {
+		if (!projectId || projectId === selectedProjectId) return;
+		selectedProjectId = projectId;
+		projectViewNumber = null;
+		projectBoard = null;
+		boardError = null;
+		writeProjectSelection(owner, repo, { projectId, viewNumber: null });
+		updateUrlState();
+		void loadSelectedProject(projectId, false, null);
+	}
+
+	function changeProjectView(viewNumber: number): void {
+		if (!selectedProjectId || !projectBoard || viewNumber === projectViewNumber) return;
+		if (!projectBoard.views.some((view) => view.number === viewNumber)) return;
+		projectViewNumber = viewNumber;
+		writeProjectSelection(owner, repo, {
+			projectId: selectedProjectId,
+			viewNumber
+		});
+		updateUrlState();
+		void loadSelectedProject(selectedProjectId, false, viewNumber);
+	}
+
+	function reorderProjectViews(order: number[]): void {
+		if (!projectBoard) return;
+		const views = orderProjectViews(projectBoard.views, order);
+		projectBoard = { ...projectBoard, views };
+		writeProjectViewOrder(
+			projectBoard.id,
+			views.map((view) => view.number)
+		);
+	}
+
+	function refreshBoard(): void {
+		if (!selectedProjectId || boardLoading) return;
+		void loadSelectedProject(selectedProjectId, true, projectViewNumber);
+	}
+
+	function retryBoard(): void {
+		boardError = null;
+		projectsFor = null;
+		projectsRequestId += 1;
+		boardRequestId += 1;
+		projectsLoading = false;
+		boardLoading = false;
+		if (projects.length > 0 && selectedProjectId) {
+			void loadSelectedProject(selectedProjectId, true, projectViewNumber);
+			return;
+		}
+		void ensureProjects();
+	}
+
+	async function moveBoardItem(
+		item: ProjectItemRecord,
+		field: ProjectField,
+		option: ProjectFieldOption | null
+	): Promise<void> {
+		const board = projectBoard;
+		if (!board) return;
+		const next = withItemOption(board, item.id, field, option);
+		projectBoard = next;
+		writeProjectBoardCache(next);
+		try {
+			if (option) {
+				await setProjectItemOption(board.id, item.id, field.id, option.id);
+			} else {
+				await clearProjectItemOption(board.id, item.id, field.id);
+			}
+		} catch (err) {
+			if (projectBoard === next) {
+				projectBoard = board;
+				writeProjectBoardCache(board);
+			}
+			throw err;
+		}
+	}
+
+	async function changeDrawerProjectField(fieldId: string, optionId: string | null): Promise<void> {
+		const board = projectBoard;
+		const context = drawerProject;
+		if (!board || !context) return;
+		const field = projectFieldById(board.fields, fieldId);
+		if (!field) return;
+		const option = optionId ? (field.options.find((entry) => entry.id === optionId) ?? null) : null;
+		const item = board.items.find((entry) => entry.id === context.itemId);
+		if (!item) return;
+		await moveBoardItem(item, field, option);
+	}
+
+	async function removeDrawerFromProject(): Promise<void> {
+		const board = projectBoard;
+		const context = drawerProject;
+		if (!board || !context) return;
+		await removeProjectItem(board.id, context.itemId);
+		if (projectBoard !== board) return;
+		const next = withoutProjectItem(board, context.itemId);
+		projectBoard = next;
+		writeProjectBoardCache(next);
+	}
+
+	function resolveBoardColumn(optionId: string | null): {
+		field: ProjectField | null;
+		option: ProjectFieldOption | null;
+	} {
+		const board = projectBoard;
+		if (!board) throw new Error('Open a project board first.');
+		const field = groupFieldForView(board.fields, board.activeView);
+		if (optionId === null) return { field, option: null };
+		if (!field) throw new Error('This project has no single-select field to place the issue in.');
+		const option = field.options.find((entry) => entry.id === optionId);
+		if (!option) throw new Error('That column is no longer on the board. Refresh and try again.');
+		return { field, option };
+	}
+
+	function projectItemFor(
+		issue: IssueRecord,
+		itemId: string,
+		field: ProjectField | null,
+		option: ProjectFieldOption | null
+	): ProjectItemRecord {
+		const fields =
+			option && field
+				? {
+						[field.id]: {
+							fieldId: field.id,
+							fieldName: field.name,
+							optionId: option.id,
+							optionName: option.name,
+							optionColor: option.color
+						}
+					}
+				: {};
+		const displayValues =
+			option && field
+				? {
+						[field.id]: {
+							fieldId: field.id,
+							fieldName: field.name,
+							kind: 'singleSelect' as const,
+							option
+						}
+					}
+				: {};
+		return {
+			id: itemId,
+			kind: 'issue',
+			issue,
+			draftTitle: null,
+			draftBody: null,
+			fields,
+			displayValues
+		};
+	}
+
+	function addCreatedIssue(issue: IssueRecord): void {
+		if (!data) return;
+		if (data.scope === 'open' && issue.state === 'closed') return;
+		const exists = data.issues.some((entry) => entry.number === issue.number);
+		const issues = exists
+			? data.issues.map((entry) => (entry.number === issue.number ? issue : entry))
+			: [...data.issues, issue];
+		const next: RepoData = {
+			...data,
+			issues,
+			referencedIssues: data.referencedIssues.filter((entry) => entry.number !== issue.number)
+		};
+		data = next;
+		const auth = currentAuth();
+		const key = cacheKeyFor(next, auth);
+		writeSnapshot(key, buildSnapshot(next));
+		writeRepoCache(key, next);
+		clearOtherRepoEntries(owner, repo, auth, key);
+	}
+
+	async function createOnBoard(input: {
+		title: string;
+		body: string;
+		optionId: string | null;
+	}): Promise<void> {
+		const board = projectBoard;
+		if (!board || !repositoryId) throw new Error('Open a project board first.');
+		const { field, option } = resolveBoardColumn(input.optionId);
+		const created = await createIssueInProject({
+			repositoryId,
+			projectId: board.id,
+			owner,
+			repo,
+			title: input.title,
+			body: input.body,
+			fieldId: field?.id ?? null,
+			optionId: option?.id ?? null
+		});
+		const item = projectItemFor(created.issue, created.itemId, field, option);
+		const current = projectBoard;
+		if (current && current.id === board.id) {
+			projectBoard = withProjectItem(current, item);
+			writeProjectBoardCache(projectBoard);
+		}
+		addCreatedIssue(created.issue);
+		handleIssueClick(created.issue.number);
+	}
+
+	async function addExistingToBoard(issueNumber: number, optionId: string | null): Promise<void> {
+		const board = projectBoard;
+		if (!board) throw new Error('Open a project board first.');
+		const issue = boardDialogIssues.find((entry) => entry.number === issueNumber);
+		if (!issue) throw new Error('That issue is not available in this view.');
+		const { field, option } = resolveBoardColumn(optionId);
+		const existing = board.items.find((entry) => entry.issue?.number === issueNumber);
+		if (existing) {
+			// In table/roadmap views there is no column target, so selecting an
+			// existing item must not clear its grouping value.
+			if (board.activeView.layout === 'BOARD_LAYOUT' && field) {
+				await moveBoardItem(existing, field, option);
+			}
+			return;
+		}
+		if (!issue.id) {
+			throw new Error('This issue has no GitHub node ID. Refresh the board and try again.');
+		}
+		const itemId = await addIssueToProject(board.id, issue.id);
+		if (option && field) {
+			try {
+				await setProjectItemOption(board.id, itemId, field.id, option.id);
+			} catch (err) {
+				throw new Error(
+					`Issue #${issueNumber} was added to the project, but its column could not be set. ${boardErrorMessage(err, '')}`,
+					{ cause: err }
+				);
+			}
+		}
+		const item = projectItemFor(issue, itemId, field, option);
+		const current = projectBoard;
+		if (current && current.id === board.id) {
+			projectBoard = withProjectItem(current, item);
+			writeProjectBoardCache(projectBoard);
+		}
+	}
 
 	function currentAuth(): 'github' | 'anonymous' {
 		return session.user ? 'github' : 'anonymous';
@@ -209,8 +808,8 @@
 
 	function dismissAuthFailure(): void {
 		authFailed = false;
-		if (!page.url.searchParams.has('auth') && !page.url.searchParams.has('reason')) return;
-		void replaceState(resolve(`/[owner]/[repo]?scope=${scope}`, { owner, repo }), page.state);
+		if (!currentUrl.searchParams.has('auth') && !currentUrl.searchParams.has('reason')) return;
+		updateUrlState();
 	}
 
 	async function load(targetScope: FetchScope): Promise<void> {
@@ -244,7 +843,14 @@
 			data = result;
 			recents.record(owner, repo, result.scope);
 			remember(result, auth);
-			await rebuild();
+			if (view === 'graph') {
+				await rebuild();
+			} else {
+				nodes = [];
+				edges = [];
+				counts = null;
+				syncDrawerIssue(result);
+			}
 		} catch (err) {
 			if (id !== requestId) return;
 			handleError(err, 'load');
@@ -304,7 +910,11 @@
 			data = result;
 			remember(result, auth);
 			syncDrawerIssue(result);
-			if (!diff || diff.hasChanges) await rebuild();
+			if (view === 'graph') {
+				if (!diff || diff.hasChanges) await rebuild();
+			} else if (selectedProjectId) {
+				void loadSelectedProject(selectedProjectId, true);
+			}
 			// Sign-out or a scope change may have landed during the ELK rebuild.
 			if (id !== requestId || discardSignedOutResult(auth)) return;
 			refreshNotice = { diff, checkedAt: result.meta.fetchedAt, note };
@@ -344,18 +954,22 @@
 	}
 
 	function findIssue(issueNumber: number): IssueRecord | null {
-		return data ? findIssueIn(data, issueNumber) : null;
+		return drawerData ? findIssueIn(drawerData, issueNumber) : null;
 	}
 
 	/** Keep an open drawer on the fresh record, or close it if the issue vanished. */
 	function syncDrawerIssue(source: RepoData): void {
 		if (selectedNumber === null) return;
-		const issue = findIssueIn(source, selectedNumber);
-		if (!issue) {
+		const base = findIssueIn(source, selectedNumber);
+		const projectItem = projectBoard?.items.find((entry) => entry.issue?.number === selectedNumber);
+		if (!base && !projectItem?.issue) {
 			closeDrawer();
 			return;
 		}
-		drawerIssue = issue;
+		drawerIssue =
+			base && projectItem?.issue
+				? mergeBoardIssue(base, projectItem.issue)
+				: (base ?? projectItem?.issue ?? null);
 	}
 
 	function handleIssueClick(issueNumber: number): void {
@@ -378,60 +992,83 @@
 
 	/**
 	 * Fold a successful edit into the board without refetching. The mutated
-	 * fields come back from GitHub; dependency data is unaffected.
+	 * fields come back from GitHub; dependency data is unaffected. Board-only
+	 * issues (for example a closed item while the board is in open scope) are
+	 * updated in the project cache instead of the repository cache.
 	 */
 	function applyIssueUpdate(update: IssueUpdate): void {
-		if (!data) return;
-		const existing = findIssueIn(data, update.number);
-		if (!existing) return;
+		const dataIssue = data ? findIssueIn(data, update.number) : null;
+		const boardItem =
+			projectBoard?.items.find((item) => item.issue?.number === update.number) ?? null;
+		if (!dataIssue && !boardItem?.issue) return;
 
-		const merged: IssueRecord = { ...existing, ...update };
-		const belongsInScope = data.scope === 'all' || merged.state === 'open';
-		merged.inScope = belongsInScope;
+		let updatedIssue: IssueRecord | null = null;
 
-		// Editing a field the current view filters on can move the issue on or
-		// off the board. State edits also change other cards' blocker counts.
-		const filters = { milestones, assignees, iterations, hasOpenPR };
-		const wasVisible =
-			data.issues.some((issue) => issue.number === merged.number) &&
-			passesFilters(existing, filters);
-		const willBeVisible = belongsInScope && passesFilters(merged, filters);
-		const needsLayout = update.state !== undefined || wasVisible !== willBeVisible;
+		if (data && dataIssue) {
+			const merged: IssueRecord = { ...dataIssue, ...update };
+			const belongsInScope = data.scope === 'all' || merged.state === 'open';
+			merged.inScope = belongsInScope;
 
-		let issues: IssueRecord[];
-		let referenced: IssueRecord[];
+			// Editing a field the current view filters on can move the issue on
+			// or off the board. State edits also change other cards' blocker counts.
+			const filters = { milestones, assignees, iterations, hasOpenPR };
+			const wasVisible =
+				data.issues.some((issue) => issue.number === merged.number) &&
+				passesFilters(dataIssue, filters);
+			const willBeVisible = belongsInScope && passesFilters(merged, filters);
+			const needsLayout = update.state !== undefined || wasVisible !== willBeVisible;
 
-		if (belongsInScope) {
-			issues = data.issues.some((issue) => issue.number === merged.number)
-				? data.issues.map((issue) => (issue.number === merged.number ? merged : issue))
-				: [...data.issues, merged];
-			referenced = data.referencedIssues.filter((issue) => issue.number !== merged.number);
-		} else {
-			issues = data.issues.filter((issue) => issue.number !== merged.number);
-			referenced = data.referencedIssues.some((issue) => issue.number === merged.number)
-				? data.referencedIssues.map((issue) => (issue.number === merged.number ? merged : issue))
-				: [...data.referencedIssues, merged];
+			let issues: IssueRecord[];
+			let referenced: IssueRecord[];
+
+			if (belongsInScope) {
+				issues = data.issues.some((issue) => issue.number === merged.number)
+					? data.issues.map((issue) => (issue.number === merged.number ? merged : issue))
+					: [...data.issues, merged];
+				referenced = data.referencedIssues.filter((issue) => issue.number !== merged.number);
+			} else {
+				issues = data.issues.filter((issue) => issue.number !== merged.number);
+				referenced = data.referencedIssues.some((issue) => issue.number === merged.number)
+					? data.referencedIssues.map((issue) => (issue.number === merged.number ? merged : issue))
+					: [...data.referencedIssues, merged];
+			}
+
+			const next: RepoData = { ...data, issues, referencedIssues: referenced };
+			data = next;
+			updatedIssue = merged;
+			const auth = currentAuth();
+			const key = cacheKeyFor(next, auth);
+			writeSnapshot(key, buildSnapshot(next));
+			writeRepoCache(key, next);
+			clearOtherRepoEntries(owner, repo, auth, key);
+			// A title/state/assignee edit can appear on any project board the issue
+			// belongs to; cached boards are cheap to refetch, stale cards are not.
+			clearProjectBoardCache();
+
+			if (view === 'graph') {
+				if (needsLayout) void rebuild();
+				else refreshIssueNode(merged);
+			}
+		} else if (boardItem?.issue) {
+			updatedIssue = { ...boardItem.issue, ...update };
 		}
 
-		const next: RepoData = { ...data, issues, referencedIssues: referenced };
-		data = next;
+		if (boardItem && updatedIssue && projectBoard) {
+			const nextBoard: ProjectBoard = {
+				...projectBoard,
+				items: projectBoard.items.map((item) =>
+					item.id === boardItem.id ? { ...item, issue: updatedIssue } : item
+				)
+			};
+			projectBoard = nextBoard;
+			writeProjectBoardCache(nextBoard);
+		}
+
 		// A slow save for the issue that was open a moment ago must not pull the
 		// drawer back after the user has selected another card.
-		if (drawerIssue?.number === merged.number) drawerIssue = merged;
-		const auth = currentAuth();
-		const key = cacheKeyFor(next, auth);
-		writeSnapshot(key, buildSnapshot(next));
-		writeRepoCache(key, next);
-		clearOtherRepoEntries(owner, repo, auth, key);
-
-		if (needsLayout) {
-			void rebuild();
-			return;
+		if (updatedIssue && drawerIssue?.number === updatedIssue.number) {
+			drawerIssue = updatedIssue;
 		}
-		// An assignee, label, milestone or title edit leaves every card where it
-		// is, so patch the payload in place instead of re-running ELK and
-		// refitting the camera while the drawer is open.
-		refreshIssueNode(merged);
 	}
 
 	/** Update one card's issue without replacing the board or moving the view. */
@@ -454,11 +1091,25 @@
 		drawerIssue = null;
 		drawerOpen = false;
 		layoutRevision += 1;
+		projectsRequestId += 1;
+		boardRequestId += 1;
+		projects = [];
+		projectBoard = null;
+		selectedProjectId = '';
+		projectViewNumber = null;
+		pendingRequestedView = null;
+		projectsFor = null;
+		projectsLoading = false;
+		boardLoading = false;
+		boardRefreshing = false;
+		boardError = null;
+		updateUrlState();
 		await load(scope);
 	}
 
 	function changeScope(value: FetchScope): void {
 		scope = value;
+		updateUrlState();
 	}
 
 	function changeMilestones(value: string[]): void {
@@ -495,18 +1146,41 @@
 	<meta name="theme-color" content="#0b0b0b" />
 	<meta
 		name="description"
-		content={`Issue dependency board for ${owner}/${repo}: blocking relationships, linked pull requests and issue detail.`}
+		content={`Issue dependency graph and GitHub project board for ${owner}/${repo}.`}
 	/>
 </svelte:head>
+
+{#snippet authFailureNotice()}
+	<div class="board-auth-notice" role="alert">
+		<div class="board-auth-notice-copy">
+			<p class="board-auth-notice-title">GitHub sign-in didn’t complete</p>
+			<p class="board-auth-notice-text">{authFailureText}</p>
+		</div>
+		<div class="board-auth-notice-actions">
+			{#if session.configured}
+				<form method="GET" action={resolve('/auth/github/start')}>
+					<input type="hidden" name="next" value={cleanNext(authNext)} />
+					<button type="submit" class="board-action is-github">
+						<Icon name="github" size={13} />
+						Try again
+					</button>
+				</form>
+			{/if}
+			<button type="button" class="board-action" onclick={dismissAuthFailure}> Dismiss </button>
+		</div>
+	</div>
+{/snippet}
 
 <a class="skip-link" href="#board-canvas">Skip to the board</a>
 
 <div class="board-shell">
-	<h1 class="sr-only">{owner}/{repo} issue dependency board</h1>
+	<h1 class="sr-only">{owner}/{repo} issue and project board</h1>
 
 	<BoardNav
 		{owner}
 		{repo}
+		{view}
+		onviewchange={changeView}
 		{scope}
 		onscopechange={changeScope}
 		{milestones}
@@ -520,166 +1194,189 @@
 		{options}
 		{projectIterations}
 		{counts}
+		boardCounts={view === 'board' ? boardCounts : null}
 		{issueIndex}
 		onissueselect={selectFromSearch}
 		warnings={data?.meta.warnings ?? []}
-		{loading}
-		{refreshing}
-		{progress}
-		updatedAt={data?.meta.fetchedAt ?? null}
+		loading={view === 'board' ? projectsLoading || boardLoading : loading}
+		refreshing={view === 'board' ? boardRefreshing : refreshing}
+		progress={view === 'board' ? boardProgress : progress}
+		updatedAt={view === 'board'
+			? (projectBoard?.fetchedAt ?? null)
+			: (data?.meta.fetchedAt ?? null)}
 		{authNext}
-		onrefresh={() => void refresh()}
+		onrefresh={view === 'board' ? refreshBoard : () => void refresh()}
 		onsignout={handleSignOut}
 	/>
 
 	<main id="board-canvas" class="relative h-full" tabindex="-1" aria-label="Issue board">
-		{#key layoutRevision}
-			<SvelteFlowProvider>
-				<BoardCanvas
-					bind:this={canvas}
-					bind:nodes
-					bind:edges
-					highlightNodeId={selectedNumber}
-					onissueclick={handleIssueClick}
-					onpaneclick={closeDrawer}
-				/>
-			</SvelteFlowProvider>
-		{/key}
+		{#if view === 'graph'}
+			{#key layoutRevision}
+				<SvelteFlowProvider>
+					<BoardCanvas
+						bind:this={canvas}
+						bind:nodes
+						bind:edges
+						highlightNodeId={selectedNumber}
+						onissueclick={handleIssueClick}
+						onpaneclick={closeDrawer}
+					/>
+				</SvelteFlowProvider>
+			{/key}
 
-		{#if loading}
-			<div class="board-loading" role="status" aria-busy="true" aria-live="polite">
-				<span class="board-loading-mark">
-					<Issue size={20} color="var(--color-muted)" />
-				</span>
-				<div class="board-loading-copy">
-					<p class="board-loading-title">Loading repository</p>
-					<p class="board-loading-step">{progress || 'Fetching issues from GitHub…'}</p>
+			{#if loading}
+				<div class="board-loading" role="status" aria-busy="true" aria-live="polite">
+					<span class="board-loading-mark">
+						<Issue size={20} color="var(--color-muted)" />
+					</span>
+					<div class="board-loading-copy">
+						<p class="board-loading-title">Loading repository</p>
+						<p class="board-loading-step">{progress || 'Fetching issues from GitHub…'}</p>
+					</div>
 				</div>
-			</div>
-		{/if}
+			{/if}
 
-		{#if error || authFailed}
-			<div class="board-alert-stack">
-				{#if error}
-					<div class="board-error" role="alert">
-						<p class="board-error-title">{errorTitle}</p>
-						<p class="board-error-copy">{error.message}</p>
-						<div class="board-error-actions">
-							{#if error.kind === 'not-found'}
-								{#if privateAccessAction}
-									<form method="GET" action={resolve('/auth/github/start')}>
-										<input type="hidden" name="next" value={cleanNext(authNext)} />
-										<input type="hidden" name="private" value="1" />
-										<button type="submit" class="board-action is-github">
-											<Icon name="github" size={13} />
-											{privateAccessLabel}
-										</button>
-									</form>
+			{#if error || authFailed}
+				<div class="board-alert-stack">
+					{#if error}
+						<div class="board-error" role="alert">
+							<p class="board-error-title">{errorTitle}</p>
+							<p class="board-error-copy">{error.message}</p>
+							<div class="board-error-actions">
+								{#if error.kind === 'not-found'}
+									{#if privateAccessAction}
+										<form method="GET" action={resolve('/auth/github/start')}>
+											<input type="hidden" name="next" value={cleanNext(authNext)} />
+											<input type="hidden" name="private" value="1" />
+											<button type="submit" class="board-action is-github">
+												<Icon name="github" size={13} />
+												{privateAccessLabel}
+											</button>
+										</form>
+									{/if}
+									<a class="board-action" href={resolve('/')}>Try another repository</a>
+								{:else}
+									{#if signInAction}
+										<form method="GET" action={resolve('/auth/github/start')}>
+											<input type="hidden" name="next" value={cleanNext(authNext)} />
+											<button type="submit" class="board-action is-github">
+												<Icon name="github" size={13} />
+												{signInLabel}
+											</button>
+										</form>
+									{/if}
+									<button type="button" class="board-action" onclick={retry}>Retry</button>
 								{/if}
-								<a class="board-action" href={resolve('/')}>Try another repository</a>
-							{:else}
-								{#if signInAction}
-									<form method="GET" action={resolve('/auth/github/start')}>
-										<input type="hidden" name="next" value={cleanNext(authNext)} />
-										<button type="submit" class="board-action is-github">
-											<Icon name="github" size={13} />
-											{signInLabel}
-										</button>
-									</form>
-								{/if}
-								<button type="button" class="board-action" onclick={retry}>Retry</button>
-							{/if}
-							{#if error.retry === 'refresh'}
-								<button type="button" class="board-action" onclick={() => (error = null)}>
-									Dismiss
-								</button>
-							{/if}
-						</div>
-					</div>
-				{/if}
-
-				{#if authFailed}
-					<div class="board-auth-notice" role="alert">
-						<div class="board-auth-notice-copy">
-							<p class="board-auth-notice-title">GitHub sign-in didn’t complete</p>
-							<p class="board-auth-notice-text">{authFailureText}</p>
-						</div>
-						<div class="board-auth-notice-actions">
-							{#if session.configured}
-								<form method="GET" action={resolve('/auth/github/start')}>
-									<input type="hidden" name="next" value={cleanNext(authNext)} />
-									<button type="submit" class="board-action is-github">
-										<Icon name="github" size={13} />
-										Try again
+								{#if error.retry === 'refresh'}
+									<button type="button" class="board-action" onclick={() => (error = null)}>
+										Dismiss
 									</button>
-								</form>
-							{/if}
-							<button type="button" class="board-action" onclick={dismissAuthFailure}>
-								Dismiss
-							</button>
+								{/if}
+							</div>
 						</div>
-					</div>
-				{/if}
-			</div>
-		{/if}
+					{/if}
 
-		{#if !loading && !error && counts && counts.issues === 0}
-			<div class="board-empty">
-				<div class="board-empty-card">
-					<p class="board-empty-title">
-						{filtersActive ? 'No issues match this view.' : 'No issues in this repository.'}
-					</p>
-					<p class="board-empty-copy">
-						{#if filtersActive}
-							The current filters hide every issue on the board.
-						{:else if scope === 'open'}
-							This repository has no open issues. It may still have closed ones.
-						{:else}
-							GitHub returned no issues for this repository.
-						{/if}
-					</p>
-					{#if filtersActive}
-						<button type="button" class="board-action is-primary" onclick={clearFilters}>
-							Clear filters
-						</button>
-					{:else if scope === 'open'}
-						<button
-							type="button"
-							class="board-action is-primary"
-							onclick={() => changeScope('all')}
-						>
-							Show all issues
-						</button>
-					{:else}
-						<button type="button" class="board-action is-primary" onclick={() => void refresh()}>
-							Refresh board
-						</button>
+					{#if authFailed}
+						{@render authFailureNotice()}
 					{/if}
 				</div>
-			</div>
-		{/if}
+			{/if}
 
-		<div class="board-notice-stack">
-			<RefreshNotice
-				{refreshing}
-				{progress}
-				diff={refreshNotice?.diff ?? null}
-				checkedAt={refreshNotice?.checkedAt ?? null}
-				note={refreshNotice?.note ?? null}
-				ondismiss={() => (refreshNotice = null)}
+			{#if !loading && !error && counts && counts.issues === 0}
+				<div class="board-empty">
+					<div class="board-empty-card">
+						<p class="board-empty-title">
+							{filtersActive ? 'No issues match this view.' : 'No issues in this repository.'}
+						</p>
+						<p class="board-empty-copy">
+							{#if filtersActive}
+								The current filters hide every issue on the board.
+							{:else if scope === 'open'}
+								This repository has no open issues. It may still have closed ones.
+							{:else}
+								GitHub returned no issues for this repository.
+							{/if}
+						</p>
+						{#if filtersActive}
+							<button type="button" class="board-action is-primary" onclick={clearFilters}>
+								Clear filters
+							</button>
+						{:else if scope === 'open'}
+							<button
+								type="button"
+								class="board-action is-primary"
+								onclick={() => changeScope('all')}
+							>
+								Show all issues
+							</button>
+						{:else}
+							<button type="button" class="board-action is-primary" onclick={() => void refresh()}>
+								Refresh board
+							</button>
+						{/if}
+					</div>
+				</div>
+			{/if}
+
+			<div class="board-notice-stack">
+				<RefreshNotice
+					{refreshing}
+					{progress}
+					diff={refreshNotice?.diff ?? null}
+					checkedAt={refreshNotice?.checkedAt ?? null}
+					note={refreshNotice?.note ?? null}
+					ondismiss={() => (refreshNotice = null)}
+				/>
+			</div>
+		{:else}
+			<ProjectBoardView
+				{owner}
+				{repo}
+				{projects}
+				board={projectBoard}
+				{selectedProjectId}
+				activeViewNumber={projectViewNumber}
+				loading={projectsLoading || boardLoading}
+				refreshing={boardRefreshing}
+				progress={boardProgress}
+				error={boardError}
+				configured={session.configured}
+				signedIn={session.user !== null}
+				canReadProjects={boardAccess}
+				canWriteProjects={canWriteBoard}
+				{canCreateIssues}
+				{authNext}
+				issues={boardCardIssues}
+				allIssues={boardDialogIssues}
+				onprojectchange={changeProject}
+				onviewchange={changeProjectView}
+				onreorderviews={reorderProjectViews}
+				onretry={retryBoard}
+				onrefresh={refreshBoard}
+				onissueselect={handleIssueClick}
+				onmove={moveBoardItem}
+				oncreate={createOnBoard}
+				onadd={addExistingToBoard}
 			/>
-		</div>
+			{#if authFailed}
+				<div class="board-alert-stack">{@render authFailureNotice()}</div>
+			{/if}
+		{/if}
 	</main>
 
 	<IssueDrawer
 		issue={drawerIssue}
-		{data}
+		data={drawerData}
 		open={drawerOpen}
 		{owner}
 		{repo}
 		{authNext}
+		project={drawerProject}
+		canManageProject={canWriteBoard}
 		onclose={closeDrawer}
 		onupdated={applyIssueUpdate}
+		onprojectfieldchange={changeDrawerProjectField}
+		onremovefromproject={removeDrawerFromProject}
 	/>
 </div>
 
