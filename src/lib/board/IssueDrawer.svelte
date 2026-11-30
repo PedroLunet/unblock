@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { untrack } from 'svelte';
 	import {
 		GithubError,
 		iterationKey,
@@ -9,14 +10,24 @@
 		uniqueIterations,
 		updateIssue
 	} from '#lib/github';
-	import type { DependencyRef, IssueRecord, IssueUpdate, LinkedPR, RepoData } from '#lib/github';
+	import type {
+		DependencyRef,
+		IssueRecord,
+		IssueUpdate,
+		LinkedPR,
+		ProjectItemContext,
+		RepoData
+	} from '#lib/github';
 	import { cleanNext } from '#lib/auth/next.ts';
 	import { canWriteIssues, session } from '#lib/auth/session.svelte.ts';
 	import { Issue } from 'loadsv';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import Drawer from '#lib/ui/Drawer.svelte';
+	import Icon from '#lib/ui/Icon.svelte';
 	import Markdown from '#lib/ui/Markdown.svelte';
+	import IssueComments from './IssueComments.svelte';
 	import IssueSidebar from './IssueSidebar.svelte';
+	import ProjectFields from './ProjectFields.svelte';
 
 	interface Props {
 		issue: IssueRecord | null;
@@ -26,11 +37,29 @@
 		repo: string;
 		/** Current board URL, used as the post-sign-in destination. */
 		authNext: string;
+		/** Project item context, when the drawer was opened from a board card. */
+		project?: ProjectItemContext | null;
+		canManageProject?: boolean;
 		onclose: () => void;
 		onupdated: (update: IssueUpdate) => void;
+		onprojectfieldchange?: (fieldId: string, optionId: string | null) => Promise<void>;
+		onremovefromproject?: () => Promise<void>;
 	}
 
-	let { issue, data, open, owner, repo, authNext, onclose, onupdated }: Props = $props();
+	let {
+		issue,
+		data,
+		open,
+		owner,
+		repo,
+		authNext,
+		project = null,
+		canManageProject = false,
+		onclose,
+		onupdated,
+		onprojectfieldchange = async () => {},
+		onremovefromproject = async () => {}
+	}: Props = $props();
 
 	interface StateChange {
 		number: number;
@@ -55,13 +84,37 @@
 	let confirmingIssue = $state<number | null>(null);
 	let contentRoot = $state<HTMLElement | null>(null);
 
+	let editingTitle = $state(false);
+	let titleDraft = $state('');
+	let titleSaving = $state(false);
+	let titleError = $state<string | null>(null);
+
+	let editingBody = $state(false);
+	let bodyDraft = $state('');
+	let bodySaving = $state(false);
+	let bodyError = $state<string | null>(null);
+
+	let watchedIssueNumber: number | null = null;
+	$effect(() => {
+		const number = issue?.number;
+		if (number === undefined) return;
+		if (watchedIssueNumber === number) return;
+		watchedIssueNumber = number;
+		untrack(() => {
+			editingTitle = false;
+			editingBody = false;
+			titleError = null;
+			bodyError = null;
+		});
+	});
+
 	let canEdit = $derived(session.user !== null && canWriteIssues(session.user.scopes));
 	let authTarget = $derived(cleanNext(authNext));
 	let confirmOpen = $derived(
 		confirmingIssue !== null && issue !== null && issue.number === confirmingIssue
 	);
 	let confirmDescription = $derived(
-		data?.scope === 'all'
+		data?.scope === 'all' || project
 			? 'This marks the issue as closed on GitHub. You can reopen it at any time.'
 			: 'This marks the issue as closed on GitHub and removes it from the open-issues board. You can reopen it at any time.'
 	);
@@ -97,6 +150,92 @@
 			const scroller = contentRoot?.parentElement;
 			if (scroller) scroller.scrollTop = 0;
 			return false;
+		}
+	}
+
+	function startTitleEdit(): void {
+		if (!issue || !canEdit) return;
+		titleDraft = issue.title;
+		titleError = null;
+		editingTitle = true;
+	}
+
+	function cancelTitleEdit(): void {
+		if (titleSaving) return;
+		editingTitle = false;
+		titleError = null;
+	}
+
+	async function saveTitle(): Promise<void> {
+		if (!issue || !canEdit || titleSaving) return;
+		const value = titleDraft.trim();
+		if (!value) {
+			titleError = 'A title is required.';
+			return;
+		}
+		if (value === issue.title) {
+			editingTitle = false;
+			return;
+		}
+		titleSaving = true;
+		titleError = null;
+		try {
+			const update = await updateIssue(issue.id, { title: value });
+			onupdated(update);
+			editingTitle = false;
+		} catch (err) {
+			titleError =
+				err instanceof GithubError ? err.message : 'Could not update the title on GitHub.';
+			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+		} finally {
+			titleSaving = false;
+		}
+	}
+
+	function startBodyEdit(): void {
+		if (!issue || !canEdit) return;
+		bodyDraft = issue.body;
+		bodyError = null;
+		editingBody = true;
+	}
+
+	function cancelBodyEdit(): void {
+		if (bodySaving) return;
+		editingBody = false;
+		bodyError = null;
+	}
+
+	async function saveBody(): Promise<void> {
+		if (!issue || !canEdit || bodySaving) return;
+		if (bodyDraft === issue.body) {
+			editingBody = false;
+			return;
+		}
+		bodySaving = true;
+		bodyError = null;
+		try {
+			const update = await updateIssue(issue.id, { body: bodyDraft });
+			onupdated(update);
+			editingBody = false;
+		} catch (err) {
+			bodyError =
+				err instanceof GithubError ? err.message : 'Could not update the description on GitHub.';
+			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+		} finally {
+			bodySaving = false;
+		}
+	}
+
+	function handleEditorKeydown(event: KeyboardEvent, save: () => void, cancel: () => void): void {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			cancel();
+			return;
+		}
+		if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+			event.preventDefault();
+			save();
 		}
 	}
 
@@ -200,15 +339,74 @@
 					<span class="drawer-comments">{issue.comments} comments</span>
 				{/if}
 			</div>
-			<a
-				class="drawer-title"
-				href={issue.url}
-				target="_blank"
-				rel="external noreferrer"
-				title={issue.title}
-			>
-				{issue.title}
-			</a>
+			{#if editingTitle}
+				<form
+					class="title-editor"
+					onsubmit={(event) => {
+						event.preventDefault();
+						void saveTitle();
+					}}
+				>
+					<textarea
+						class="title-input"
+						rows="2"
+						maxlength="256"
+						bind:value={titleDraft}
+						disabled={titleSaving}
+						aria-label="Issue title"
+						onkeydown={(event) =>
+							handleEditorKeydown(
+								event,
+								() => void saveTitle(),
+								() => cancelTitleEdit()
+							)}></textarea>
+					{#if titleError}
+						<p class="editor-error" role="alert">{titleError}</p>
+					{/if}
+					<div class="editor-actions">
+						<button
+							type="button"
+							class="editor-cancel"
+							disabled={titleSaving}
+							onclick={cancelTitleEdit}
+						>
+							Cancel
+						</button>
+						<button
+							type="submit"
+							class="editor-save"
+							disabled={titleSaving}
+							aria-busy={titleSaving}
+						>
+							{#if titleSaving}<Issue size={11} />{/if}
+							{titleSaving ? 'Saving…' : 'Save title'}
+						</button>
+					</div>
+				</form>
+			{:else}
+				<div class="title-row">
+					<a
+						class="drawer-title"
+						href={issue.url}
+						target="_blank"
+						rel="external noreferrer"
+						title={issue.title}
+					>
+						{issue.title}
+					</a>
+					{#if canEdit}
+						<button
+							type="button"
+							class="inline-edit"
+							aria-label="Edit title"
+							title="Edit title"
+							onclick={startTitleEdit}
+						>
+							<Icon name="pencil" size={12} />
+						</button>
+					{/if}
+				</div>
+			{/if}
 			<div class="drawer-byline">
 				{#if issue.author}
 					<span>
@@ -327,9 +525,79 @@
 				<IssueSidebar {issue} {owner} {repo} {canEdit} {open} {onupdated} />
 			{/key}
 
+			{#if project}
+				<section class="drawer-block">
+					<h2 class="drawer-block-title">Project</h2>
+					{#key issue.number}
+						<ProjectFields
+							projectTitle={project.projectTitle}
+							projectUrl={project.projectUrl}
+							fields={project.fields}
+							values={project.values}
+							canManage={canManageProject}
+							{authNext}
+							onfieldchange={onprojectfieldchange}
+							onremove={onremovefromproject}
+						/>
+					{/key}
+				</section>
+			{/if}
+
 			<section class="drawer-block">
-				<h2 class="drawer-block-title">Description</h2>
-				{#if issue.body.trim()}
+				<div class="drawer-block-head">
+					<h2 class="drawer-block-title">Description</h2>
+					{#if canEdit && !editingBody}
+						<button type="button" class="block-edit" onclick={startBodyEdit}>
+							<Icon name="pencil" size={11} />
+							Edit
+						</button>
+					{/if}
+				</div>
+				{#if editingBody}
+					<form
+						class="body-editor"
+						onsubmit={(event) => {
+							event.preventDefault();
+							void saveBody();
+						}}
+					>
+						<textarea
+							class="body-input"
+							rows="9"
+							bind:value={bodyDraft}
+							disabled={bodySaving}
+							aria-label="Issue description"
+							placeholder="Add a description… Markdown is supported."
+							onkeydown={(event) =>
+								handleEditorKeydown(
+									event,
+									() => void saveBody(),
+									() => cancelBodyEdit()
+								)}></textarea>
+						{#if bodyError}
+							<p class="editor-error" role="alert">{bodyError}</p>
+						{/if}
+						<div class="editor-actions">
+							<button
+								type="button"
+								class="editor-cancel"
+								disabled={bodySaving}
+								onclick={cancelBodyEdit}
+							>
+								Cancel
+							</button>
+							<button
+								type="submit"
+								class="editor-save"
+								disabled={bodySaving}
+								aria-busy={bodySaving}
+							>
+								{#if bodySaving}<Issue size={11} />{/if}
+								{bodySaving ? 'Saving…' : 'Save description'}
+							</button>
+						</div>
+					</form>
+				{:else if issue.body.trim()}
 					<Markdown source={issue.body} {owner} {repo} />
 				{:else}
 					<p class="drawer-empty">No description provided.</p>
@@ -432,6 +700,10 @@
 					</ul>
 				{/if}
 			</section>
+
+			{#key issue.number}
+				<IssueComments {issue} {owner} {repo} {open} {canEdit} {authNext} />
+			{/key}
 		</div>
 	{/if}
 </Drawer>
@@ -512,6 +784,165 @@
 		border-radius: 4px;
 		outline: 2px solid var(--color-brand-strong);
 		outline-offset: 3px;
+	}
+
+	.title-row {
+		display: flex;
+		align-items: flex-start;
+		gap: 6px;
+	}
+
+	.title-row .drawer-title {
+		min-width: 0;
+		flex: 1;
+	}
+
+	.inline-edit {
+		display: grid;
+		width: 24px;
+		height: 24px;
+		flex: none;
+		margin-top: 1px;
+		place-items: center;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--color-quiet);
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			color 120ms ease;
+	}
+
+	.inline-edit:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 1px;
+	}
+
+	.title-editor,
+	.body-editor {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+
+	.title-input,
+	.body-input {
+		box-sizing: border-box;
+		width: 100%;
+		padding: 8px 9px;
+		border: 1px solid var(--color-warm);
+		border-radius: 8px;
+		background: var(--color-paper);
+		color: var(--color-ink);
+		font-family: inherit;
+		line-height: 1.45;
+	}
+
+	.title-input {
+		resize: vertical;
+		font-size: 15px;
+		font-weight: 600;
+		letter-spacing: -0.015em;
+	}
+
+	.body-input {
+		min-height: 150px;
+		resize: vertical;
+		font-size: 12.5px;
+	}
+
+	.title-input:focus,
+	.body-input:focus {
+		outline: 2px solid color-mix(in oklab, var(--color-brand) 32%, transparent);
+		outline-offset: 0;
+	}
+
+	.editor-error {
+		margin: 0;
+		padding: 7px 9px;
+		border: 1px solid color-mix(in oklab, var(--color-alert) 26%, var(--color-warm));
+		border-radius: 7px;
+		background: #fff2f1;
+		color: #a9272a;
+		font-size: 11px;
+		line-height: 1.45;
+	}
+
+	.editor-actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: 6px;
+	}
+
+	.editor-cancel,
+	.editor-save {
+		display: inline-flex;
+		height: 30px;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+		padding: 0 10px;
+		border-radius: 7px;
+		font-family: inherit;
+		font-size: 11.5px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.editor-cancel {
+		border: 1px solid var(--color-warm);
+		background: var(--color-paper);
+		color: var(--color-muted);
+	}
+
+	.editor-save {
+		border: 1px solid var(--color-brand-strong);
+		background: var(--color-brand-strong);
+		color: var(--color-paper);
+	}
+
+	.editor-cancel:disabled,
+	.editor-save:disabled {
+		cursor: default;
+		opacity: 0.55;
+	}
+
+	.editor-cancel:focus-visible,
+	.editor-save:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 2px;
+	}
+
+	.drawer-block-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.block-edit {
+		display: inline-flex;
+		height: 24px;
+		align-items: center;
+		gap: 4px;
+		padding: 0 6px;
+		border: 0;
+		border-radius: 5px;
+		background: transparent;
+		color: var(--color-quiet);
+		font-family: inherit;
+		font-size: 10.5px;
+		font-weight: 500;
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			color 120ms ease;
+	}
+
+	.block-edit:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: 1px;
 	}
 
 	.drawer-byline {
@@ -797,6 +1228,28 @@
 			min-height: 44px;
 			padding-block: 10px;
 		}
+
+		.inline-edit,
+		.block-edit {
+			width: 44px;
+			height: 44px;
+			justify-content: center;
+		}
+
+		.block-edit {
+			width: auto;
+			padding-inline: 10px;
+		}
+
+		.title-input,
+		.body-input {
+			font-size: 16px;
+		}
+
+		.editor-cancel,
+		.editor-save {
+			height: 44px;
+		}
 	}
 
 	@media (min-width: 1024px) {
@@ -814,6 +1267,12 @@
 			text-decoration: underline;
 			text-decoration-color: var(--color-warm);
 			text-underline-offset: 3px;
+		}
+
+		.inline-edit:hover,
+		.block-edit:hover {
+			background: var(--color-chip);
+			color: var(--color-ink);
 		}
 
 		.drawer-byline-link:hover {
@@ -841,6 +1300,11 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
+		.inline-edit,
+		.block-edit {
+			transition: none;
+		}
+
 		.primary-action {
 			transition: none;
 		}
