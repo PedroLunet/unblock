@@ -30,6 +30,54 @@ export {
 export type { IterationStatus } from './iterations';
 export { loadEditOptions, searchAssignableUsers, updateIssue } from './edit';
 export type { AssignableUser, EditOptions, IssueChanges, IssueUpdate } from './edit';
+export { addIssueComment, loadIssueComments } from './comments';
+export type { IssueComment, IssueCommentsPage } from './comments';
+export {
+	addIssueToProject,
+	clearProjectBoardCache,
+	clearProjectItemOption,
+	createIssueInProject,
+	groupFieldForView,
+	loadProjectBoard,
+	loadProjectItems,
+	loadProjectMeta,
+	loadRepoProjects,
+	orderProjectViews,
+	projectFieldById,
+	readProjectSelection,
+	readProjectViewOrder,
+	removeProjectItem,
+	setProjectItemOption,
+	withItemOption,
+	withProjectItem,
+	withoutProjectItem,
+	writeProjectBoardCache,
+	writeProjectSelection,
+	writeProjectViewOrder
+} from './projects';
+export type {
+	CreatedProjectIssue,
+	ProjectBoard,
+	ProjectDisplayKind,
+	ProjectDisplayValue,
+	ProjectField,
+	ProjectFieldDefinition,
+	ProjectFieldOption,
+	ProjectFieldType,
+	ProjectFieldValue,
+	ProjectItemContext,
+	ProjectItemKind,
+	ProjectItemRecord,
+	ProjectItems,
+	ProjectIterationInfo,
+	ProjectListing,
+	ProjectMeta,
+	ProjectOptionColor,
+	ProjectSelection,
+	ProjectSummary,
+	ProjectView,
+	ProjectViewLayout
+} from './projects';
 export type {
 	DiffEdge,
 	DiffIssue,
