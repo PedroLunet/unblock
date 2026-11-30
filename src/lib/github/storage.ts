@@ -125,7 +125,12 @@ export function clearRepoCache(): void {
 	const keys: string[] = [];
 	for (let i = 0; i < localStorage.length; i++) {
 		const key = localStorage.key(i);
-		if (key && (key.startsWith('unblock:repo:') || key.startsWith('unblock:snapshot:'))) {
+		if (
+			key &&
+			(key.startsWith('unblock:repo:') ||
+				key.startsWith('unblock:snapshot:') ||
+				key.startsWith('unblock:project'))
+		) {
 			keys.push(key);
 		}
 	}
