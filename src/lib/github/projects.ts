@@ -1,5 +1,6 @@
 import { GithubError } from './errors';
 import { gql } from './gql';
+import { idbDelete, idbDeleteWhere, idbReadJson, idbWriteJson } from './idb-cache';
 import { ISSUE_CORE, PR_CORE, mapGqlIssue, type GqlIssue } from './graphql';
 import type { IssueRecord } from './types';
 
@@ -503,11 +504,11 @@ function writeMetaCache(meta: ProjectMeta, epoch = cacheEpoch): boolean {
 	}
 }
 
-function readItemsEntry(
+async function readItemsEntry(
 	projectId: string,
 	viewNumber: number,
 	filter: string
-): CacheEntry<ProjectItems> | null {
+): Promise<CacheEntry<ProjectItems> | null> {
 	const key = itemsCacheKey(projectId, viewNumber, filter);
 	const memory = itemsMemory.get(key);
 	if (memory) {
@@ -523,43 +524,88 @@ function readItemsEntry(
 		}
 		itemsMemory.delete(key);
 	}
-	if (!available()) return null;
-	const raw = localStorage.getItem(key);
-	if (!raw) return null;
-	try {
-		const parsed = JSON.parse(raw) as { storedAt?: number; items?: ProjectItems };
-		const storedAt = parsed.storedAt ?? 0;
-		const ageMs = Date.now() - storedAt;
-		if (
-			!parsed.items ||
-			!Array.isArray(parsed.items.items) ||
-			!Number.isFinite(ageMs) ||
-			ageMs < 0 ||
-			ageMs > MAX_CACHE_MS
-		) {
-			localStorage.removeItem(key);
-			return null;
+	if (available()) {
+		const raw = localStorage.getItem(key);
+		if (raw) {
+			try {
+				const parsed = JSON.parse(raw) as { storedAt?: number; items?: ProjectItems };
+				const storedAt = parsed.storedAt ?? 0;
+				const ageMs = Date.now() - storedAt;
+				if (
+					parsed.items &&
+					Array.isArray(parsed.items.items) &&
+					Number.isFinite(ageMs) &&
+					ageMs >= 0 &&
+					ageMs <= MAX_CACHE_MS
+				) {
+					rememberMemory(itemsMemory, key, parsed.items, storedAt, MAX_MEMORY_ITEMS);
+					return {
+						data: parsed.items,
+						storedAt,
+						ageMs,
+						fresh: ageMs <= FRESH_MS
+					};
+				}
+			} catch {
+				/* fall through to IndexedDB */
+			}
+			try {
+				localStorage.removeItem(key);
+			} catch {
+				/* ignore */
+			}
 		}
-		rememberMemory(itemsMemory, key, parsed.items, storedAt, MAX_MEMORY_ITEMS);
-		return { data: parsed.items, storedAt, ageMs, fresh: ageMs <= FRESH_MS };
-	} catch {
-		localStorage.removeItem(key);
+	}
+	if (typeof indexedDB === 'undefined') return null;
+	const entry = await idbReadJson<ProjectItems>(key);
+	if (!entry) return null;
+	const ageMs = Date.now() - entry.storedAt;
+	if (
+		ageMs < 0 ||
+		ageMs > MAX_CACHE_MS ||
+		!Number.isFinite(ageMs) ||
+		!entry.data ||
+		!Array.isArray(entry.data.items)
+	) {
+		void idbDelete(key);
 		return null;
 	}
+	rememberMemory(itemsMemory, key, entry.data, entry.storedAt, MAX_MEMORY_ITEMS);
+	return {
+		data: entry.data,
+		storedAt: entry.storedAt,
+		ageMs,
+		fresh: ageMs <= FRESH_MS
+	};
 }
 
-function writeItemsCache(
+/**
+ * Item payloads routinely exceed localStorage's quota, so IndexedDB is the
+ * primary store. The in-memory tier is updated synchronously; persistence is
+ * allowed to finish in the background.
+ */
+async function writeItemsCache(
 	projectId: string,
 	viewNumber: number,
 	filter: string,
 	items: ProjectItems,
 	epoch = cacheEpoch
-): boolean {
+): Promise<boolean> {
 	if (epoch !== cacheEpoch) return false;
 	const storedAt = Date.now();
 	const key = itemsCacheKey(projectId, viewNumber, filter);
 	rememberMemory(itemsMemory, key, items, storedAt, MAX_MEMORY_ITEMS);
-	if (!available()) return true;
+	if (available()) {
+		try {
+			localStorage.removeItem(key);
+		} catch {
+			/* ignore */
+		}
+	}
+	if (typeof indexedDB !== 'undefined' && (await idbWriteJson(key, items, storedAt))) {
+		return true;
+	}
+	if (!available()) return false;
 	try {
 		localStorage.setItem(key, JSON.stringify({ storedAt, items }));
 		return true;
@@ -645,6 +691,9 @@ function dropOtherItemsCaches(projectId: string, keepKey: string): void {
 	for (const key of [...itemsMemory.keys()]) {
 		if (key.startsWith(prefix) && key !== keepKey) itemsMemory.delete(key);
 	}
+	if (typeof indexedDB !== 'undefined') {
+		void idbDeleteWhere((key) => key.startsWith(prefix) && key !== keepKey);
+	}
 	if (!available()) return;
 	const stale: string[] = [];
 	for (let i = 0; i < localStorage.length; i++) {
@@ -660,7 +709,7 @@ function dropOtherItemsCaches(projectId: string, keepKey: string): void {
  * views' item caches are dropped because a status change can change a filtered
  * view's membership.
  */
-export function writeProjectBoardCache(board: ProjectBoard): boolean {
+export function writeProjectBoardCache(board: ProjectBoard): void {
 	itemsGeneration += 1;
 	const meta: ProjectMeta = {
 		id: board.id,
@@ -686,16 +735,10 @@ export function writeProjectBoardCache(board: ProjectBoard): boolean {
 		filterApplied: board.filterApplied,
 		filterWarning: board.filterWarning
 	};
-	const metaOk = writeMetaCache(meta);
+	writeMetaCache(meta);
 	const itemsKey = itemsCacheKey(board.id, board.activeView.number, board.activeView.filter);
-	const itemsOk = writeItemsCache(
-		board.id,
-		board.activeView.number,
-		board.activeView.filter,
-		items
-	);
+	void writeItemsCache(board.id, board.activeView.number, board.activeView.filter, items);
 	dropOtherItemsCaches(board.id, itemsKey);
-	return metaOk && itemsOk;
 }
 
 /**
@@ -710,6 +753,13 @@ export function clearProjectBoardCache(): void {
 	itemsMemory.clear();
 	metaInflight.clear();
 	itemsInflight.clear();
+	if (typeof indexedDB !== 'undefined') {
+		// Enqueue before the synchronous localStorage pass so a read that
+		// starts after this call waits for the IndexedDB delete.
+		void idbDeleteWhere(
+			(key) => key.startsWith(ITEMS_CACHE_PREFIX) || key.startsWith('unblock:project:v1:')
+		);
+	}
 	if (!available()) return;
 	const keys: string[] = [];
 	for (let i = 0; i < localStorage.length; i++) {
@@ -1456,7 +1506,7 @@ async function fetchItemsForView(
 	const generation = itemsGeneration;
 	const persist = (items: ProjectItems): void => {
 		if (generation !== itemsGeneration) return;
-		writeItemsCache(projectId, view.number, view.filter, items, epoch);
+		void writeItemsCache(projectId, view.number, view.filter, items, epoch);
 	};
 	try {
 		const result = await fetchItems(
@@ -1502,10 +1552,13 @@ export async function loadProjectItems(
 ): Promise<ProjectItems> {
 	const key = itemsCacheKey(projectId, view.number, view.filter);
 	if (!options.refresh) {
-		const cached = readItemsEntry(projectId, view.number, view.filter);
-		if (cached?.fresh) return { ...cached.data, fromCache: true };
 		const pending = itemsInflight.get(key);
 		if (pending) return pending;
+		const cached = await readItemsEntry(projectId, view.number, view.filter);
+		if (cached?.fresh) return { ...cached.data, fromCache: true };
+		// Another caller may have started the fetch while this read was open.
+		const started = itemsInflight.get(key);
+		if (started) return started;
 	}
 	const epoch = cacheEpoch;
 	const promise = fetchItemsForView(projectId, owner, repo, view, {
@@ -1575,8 +1628,10 @@ export async function loadProjectBoard(
 	let activeView = meta ? viewFor(meta, options.viewNumber) : null;
 	const metaFresh = metaEntry?.fresh === true;
 
-	let itemsEntry =
-		!refresh && activeView ? readItemsEntry(projectId, activeView.number, activeView.filter) : null;
+	let itemsEntry: CacheEntry<ProjectItems> | null = null;
+	if (!refresh && activeView) {
+		itemsEntry = await readItemsEntry(projectId, activeView.number, activeView.filter);
+	}
 	let items = itemsEntry ? { ...itemsEntry.data, fromCache: true } : null;
 	let itemsFresh = itemsEntry?.fresh === true;
 
@@ -1590,7 +1645,9 @@ export async function loadProjectBoard(
 	if (!meta) {
 		meta = await loadProjectMeta(projectId, { refresh, progress });
 		activeView = viewFor(meta, options.viewNumber);
-		itemsEntry = refresh ? null : readItemsEntry(projectId, activeView.number, activeView.filter);
+		itemsEntry = refresh
+			? null
+			: await readItemsEntry(projectId, activeView.number, activeView.filter);
 		items = itemsEntry ? { ...itemsEntry.data, fromCache: true } : null;
 		itemsFresh = itemsEntry?.fresh === true;
 	} else if (!metaFresh) {
@@ -1602,7 +1659,9 @@ export async function loadProjectBoard(
 			if (!previousView || !sameItemsQuery(previousView, nextView)) {
 				// The saved items were fetched with a different filter; do not
 				// reuse them for the renamed/re-filtered view.
-				itemsEntry = refresh ? null : readItemsEntry(projectId, nextView.number, nextView.filter);
+				itemsEntry = refresh
+					? null
+					: await readItemsEntry(projectId, nextView.number, nextView.filter);
 				items = itemsEntry ? { ...itemsEntry.data, fromCache: true } : null;
 				itemsFresh = itemsEntry?.fresh === true;
 			}
