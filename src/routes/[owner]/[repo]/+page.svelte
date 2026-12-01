@@ -853,8 +853,8 @@
 		const auth = currentAuth();
 		const key = cacheKeyFor(next, auth);
 		writeSnapshot(key, buildSnapshot(next));
-		writeRepoCache(key, next);
-		clearOtherRepoEntries(owner, repo, auth, key);
+		void writeRepoCache(key, next);
+		void clearOtherRepoEntries(owner, repo, auth, key);
 	}
 
 	async function createOnBoard(input: {
@@ -952,9 +952,9 @@
 	 * A fetch that finishes after sign-out must not resurrect private data:
 	 * clear any cache it just wrote and discard the result.
 	 */
-	function discardSignedOutResult(auth: 'github' | 'anonymous'): boolean {
+	async function discardSignedOutResult(auth: 'github' | 'anonymous'): Promise<boolean> {
 		if (auth !== 'github' || session.user) return false;
-		clearRepoCache();
+		await clearRepoCache();
 		return true;
 	}
 
@@ -1005,10 +1005,10 @@
 				}
 			});
 			if (id !== requestId) {
-				discardSignedOutResult(auth);
+				await discardSignedOutResult(auth);
 				return;
 			}
-			if (discardSignedOutResult(auth)) return;
+			if (await discardSignedOutResult(auth)) return;
 			data = result;
 			recents.record(owner, repo, result.scope);
 			remember(result, auth);
@@ -1056,10 +1056,10 @@
 				}
 			});
 			if (id !== requestId) {
-				discardSignedOutResult(auth);
+				await discardSignedOutResult(auth);
 				return;
 			}
-			if (discardSignedOutResult(auth)) return;
+			if (await discardSignedOutResult(auth)) return;
 
 			let diff: RepoDiff | null = null;
 			let note: string | null = null;
@@ -1085,7 +1085,7 @@
 				void loadSelectedProject(selectedProjectId, true);
 			}
 			// Sign-out or a scope change may have landed during the ELK rebuild.
-			if (id !== requestId || discardSignedOutResult(auth)) return;
+			if (id !== requestId || (await discardSignedOutResult(auth))) return;
 			refreshNotice = { diff, checkedAt: result.meta.fetchedAt, note };
 		} catch (err) {
 			if (id !== requestId) return;
@@ -1209,8 +1209,8 @@
 			const auth = currentAuth();
 			const key = cacheKeyFor(next, auth);
 			writeSnapshot(key, buildSnapshot(next));
-			writeRepoCache(key, next);
-			clearOtherRepoEntries(owner, repo, auth, key);
+			void writeRepoCache(key, next);
+			void clearOtherRepoEntries(owner, repo, auth, key);
 			// A title/state/assignee edit can appear on any project board the issue
 			// belongs to; cached boards are cheap to refetch, stale cards are not.
 			clearProjectBoardCache();

@@ -1,3 +1,4 @@
+import { idbClear, idbDelete, idbDeleteWhere, idbReadJson, idbWriteJson } from './idb-cache';
 import { SNAPSHOT_VERSION } from './snapshot';
 import type { RepoSnapshot } from './snapshot';
 import type { AuthMode, RepoData } from './types';
@@ -37,34 +38,69 @@ export function repoCacheKey(
 	return includeProjectIterations ? `${key}|projects` : key;
 }
 
-export function readRepoCache(key: string): RepoData | null {
-	if (!available()) return null;
+/**
+ * Large repository payloads live in IndexedDB, which has a much higher quota
+ * than localStorage. A legacy localStorage entry is still honoured until it
+ * expires or the next fetch replaces it.
+ */
+export async function readRepoCache(key: string): Promise<RepoData | null> {
 	const storageKey = `${CACHE_PREFIX}:${key}`;
-	const raw = localStorage.getItem(storageKey);
-	if (!raw) return null;
-	try {
-		const parsed = JSON.parse(raw) as { storedAt: number; data: RepoData };
-		if (Date.now() - parsed.storedAt > TTL_MS) {
-			localStorage.removeItem(storageKey);
-			return null;
+	if (available()) {
+		const raw = localStorage.getItem(storageKey);
+		if (raw) {
+			try {
+				const parsed = JSON.parse(raw) as { storedAt: number; data: RepoData };
+				if (Date.now() - parsed.storedAt <= TTL_MS) {
+					parsed.data.meta.fromCache = true;
+					return parsed.data;
+				}
+			} catch {
+				/* fall through to IndexedDB */
+			}
+			try {
+				localStorage.removeItem(storageKey);
+			} catch {
+				/* ignore */
+			}
 		}
-		parsed.data.meta.fromCache = true;
-		return parsed.data;
-	} catch {
-		localStorage.removeItem(storageKey);
+	}
+	if (typeof indexedDB === 'undefined') return null;
+	const entry = await idbReadJson<RepoData>(storageKey);
+	if (!entry) return null;
+	if (
+		Date.now() - entry.storedAt > TTL_MS ||
+		!entry.data?.meta ||
+		!Array.isArray(entry.data.issues)
+	) {
+		void idbDelete(storageKey);
 		return null;
 	}
+	entry.data.meta.fromCache = true;
+	return entry.data;
 }
 
-/** Returns false when the payload is too large or storage is unavailable. */
-export function writeRepoCache(key: string, data: RepoData): boolean {
+/** Returns false only when both IndexedDB and the localStorage fallback fail. */
+export async function writeRepoCache(key: string, data: RepoData): Promise<boolean> {
+	const storageKey = `${CACHE_PREFIX}:${key}`;
+	const storedAt = Date.now();
+	if (available()) {
+		try {
+			// IndexedDB is authoritative once a write lands here.
+			localStorage.removeItem(storageKey);
+		} catch {
+			/* ignore */
+		}
+	}
+	if (typeof indexedDB !== 'undefined' && (await idbWriteJson(storageKey, data, storedAt))) {
+		return true;
+	}
 	if (!available()) return false;
 	try {
-		localStorage.setItem(`${CACHE_PREFIX}:${key}`, JSON.stringify({ storedAt: Date.now(), data }));
+		localStorage.setItem(storageKey, JSON.stringify({ storedAt, data }));
 		return true;
 	} catch {
 		try {
-			localStorage.removeItem(`${CACHE_PREFIX}:${key}`);
+			localStorage.removeItem(storageKey);
 		} catch {
 			/* ignore */
 		}
@@ -120,21 +156,24 @@ export function writeSnapshot(key: string, snapshot: RepoSnapshot): boolean {
 }
 
 /** Drop every cached repository and refresh snapshot (used on sign-out so private data isn't left behind). */
-export function clearRepoCache(): void {
-	if (!available()) return;
-	const keys: string[] = [];
-	for (let i = 0; i < localStorage.length; i++) {
-		const key = localStorage.key(i);
-		if (
-			key &&
-			(key.startsWith('unblock:repo:') ||
-				key.startsWith('unblock:snapshot:') ||
-				key.startsWith('unblock:project'))
-		) {
-			keys.push(key);
+export async function clearRepoCache(): Promise<void> {
+	const cleared = typeof indexedDB === 'undefined' ? Promise.resolve() : idbClear();
+	if (available()) {
+		const keys: string[] = [];
+		for (let i = 0; i < localStorage.length; i++) {
+			const key = localStorage.key(i);
+			if (
+				key &&
+				(key.startsWith('unblock:repo:') ||
+					key.startsWith('unblock:snapshot:') ||
+					key.startsWith('unblock:project'))
+			) {
+				keys.push(key);
+			}
 		}
+		for (const key of keys) localStorage.removeItem(key);
 	}
-	for (const key of keys) localStorage.removeItem(key);
+	await cleared;
 }
 
 /**
@@ -142,27 +181,38 @@ export function clearRepoCache(): void {
  * (keeping the current key, which the caller just rewrote) so switching scope
  * refetches instead of showing pre-edit data.
  */
-export function clearOtherRepoEntries(
+export async function clearOtherRepoEntries(
 	owner: string,
 	repo: string,
 	auth: AuthMode,
 	keepKey: string
-): void {
-	if (!available()) return;
+): Promise<void> {
 	const repoKey = `${owner.toLowerCase()}/${repo.toLowerCase()}|`;
 	const keepCacheKey = `${CACHE_PREFIX}:${keepKey}`;
 	const keepSnapshotKey = `${SNAPSHOT_PREFIX}:${keepKey}`;
-	const keys: string[] = [];
-	for (let i = 0; i < localStorage.length; i++) {
-		const key = localStorage.key(i);
-		if (!key) continue;
-		const isRepoEntry = key.startsWith(`${CACHE_PREFIX}:${repoKey}`);
-		const isSnapshot = key.startsWith(`${SNAPSHOT_PREFIX}:${repoKey}`);
-		if (!isRepoEntry && !isSnapshot) continue;
-		const matchesAuth = key.endsWith(`|${auth}`) || key.includes(`|${auth}|`);
-		if (!matchesAuth) continue;
-		if (key === keepCacheKey || key === keepSnapshotKey) continue;
-		keys.push(key);
+	const clearedIdb =
+		typeof indexedDB === 'undefined'
+			? Promise.resolve()
+			: idbDeleteWhere((key) => {
+					if (!key.startsWith(`${CACHE_PREFIX}:${repoKey}`)) return false;
+					const matchesAuth = key.endsWith(`|${auth}`) || key.includes(`|${auth}|`);
+					if (!matchesAuth) return false;
+					return key !== keepCacheKey;
+				});
+	if (available()) {
+		const keys: string[] = [];
+		for (let i = 0; i < localStorage.length; i++) {
+			const key = localStorage.key(i);
+			if (!key) continue;
+			const isRepoEntry = key.startsWith(`${CACHE_PREFIX}:${repoKey}`);
+			const isSnapshot = key.startsWith(`${SNAPSHOT_PREFIX}:${repoKey}`);
+			if (!isRepoEntry && !isSnapshot) continue;
+			const matchesAuth = key.endsWith(`|${auth}`) || key.includes(`|${auth}|`);
+			if (!matchesAuth) continue;
+			if (key === keepCacheKey || key === keepSnapshotKey) continue;
+			keys.push(key);
+		}
+		for (const key of keys) localStorage.removeItem(key);
 	}
-	for (const key of keys) localStorage.removeItem(key);
+	await clearedIdb;
 }

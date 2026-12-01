@@ -144,7 +144,7 @@ export async function loadRepo(
 		options.includeProjectIterations
 	);
 	if (!options.refresh) {
-		const cached = readRepoCache(key);
+		const cached = await readRepoCache(key);
 		if (cached) return cached;
 	}
 
@@ -270,8 +270,10 @@ export async function loadRepo(
 			fromCache: false
 		}
 	};
-	if (!writeRepoCache(key, data)) {
-		data.meta.warnings.push('Data was not cached locally (payload too large for localStorage).');
+	if (!(await writeRepoCache(key, data))) {
+		data.meta.warnings.push(
+			'Data could not be saved in this browser (local storage is unavailable or full).'
+		);
 	}
 	return data;
 }

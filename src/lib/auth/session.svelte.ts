@@ -61,7 +61,7 @@ class SessionStore {
 			});
 		} finally {
 			this.user = null;
-			clearRepoCache();
+			await clearRepoCache();
 			recents.clear();
 			this.#pending = Promise.resolve({ configured: this.configured, user: null });
 		}
