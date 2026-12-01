@@ -86,9 +86,11 @@ the only reliable way to see newly opened/closed issues, changed native
 relationships and new linked PRs. The result is diffed against the data already
 on the board, and the canvas is only rebuilt when something actually changed.
 
-The full payload stays in localStorage for an hour. A separate compact,
-body-free snapshot is kept next to it so a refresh can diff against the board
-without storing a second full payload; it is cleared with the cache on sign-out.
+The full payload stays in IndexedDB for an hour, which avoids localStorage's
+small quota on repositories with long issue bodies; small payloads fall back to
+localStorage. A separate compact, body-free snapshot is kept next to it so a
+refresh can diff against the board without storing a second full payload; it is
+cleared with the cache on sign-out.
 Project boards use the same one-hour freshness window, but a saved board is
 painted first and revalidated behind it instead of returning to a loading
 screen.
@@ -173,7 +175,8 @@ and the last project/view is remembered per repository.
   update them through `updateProjectV2ItemFieldValue` /
   `clearProjectV2ItemFieldValue`.
 - **Saved boards open instantly.** Project metadata and items are cached in
-  memory and localStorage. A board younger than an hour is used as-is; an older
+  memory and IndexedDB (with a localStorage fallback). A board younger than an
+  hour is used as-is; an older
   one paints immediately and refreshes in the background (a thin sweep in the
   view bar), keeping the saved copy if GitHub is unreachable. The project
   listing is cached separately, and a stale listing refreshes in the
@@ -234,8 +237,8 @@ Plain issue browsing and editing still work without it.
   users, labels, milestones, the partial update mutation), project boards
   (`projects.ts`: linked projects, fields, items, card moves, issue creation),
   issue comments (`comments.ts`), the shared GraphQL client (`gql.ts`), the
-  localStorage cache (1-hour TTL), the compact refresh snapshot and diff, and
-  the orchestrator.
+  local cache (IndexedDB with a localStorage fallback, 1-hour TTL), the compact
+  refresh snapshot and diff, and the orchestrator.
 - `src/lib/server/auth.ts` and `src/routes/auth/` — GitHub OAuth, encrypted
   session cookie, the GraphQL proxy, and write/project-scope opt-in.
 - `src/lib/board/` — the canvas: `graph.ts` (ELK layout + routing, chain
