@@ -134,18 +134,48 @@ sessions already hold `repo`, which includes writes. Anonymous visitors get a
 
 ## Project boards
 
-The rail's **Layout** switch opens the repository's GitHub Projects (v2) page
-next to the dependency graph (`?view=board`). It mirrors GitHub's project
-structure: a project header, the project's own **view tabs** (Board, Table,
-Roadmap, and any custom views), and the active view's grouping, filter and
-visible fields. `?view=board&project=<number>&pview=<viewNumber>` is linkable,
-and the last project/view is remembered per repository.
+The board is an optional companion to the graph, never a destination of its own.
+The rail's **Layout** switch either keeps the graph alone or opens a split
+workspace with the graph and the repository's GitHub Projects (v2) board beside
+it (`?view=split`; older `?view=board` links open the same split). It mirrors
+GitHub's project structure: a project header, the project's own **view tabs**
+(Board, Table, Roadmap, and any custom views), and the active view's grouping,
+filter and visible fields. `?view=split&project=<number>&pview=<viewNumber>` is
+linkable, and the last project/view is remembered per repository.
 
+- **The graph is always on screen.** On wide canvases the split is side by side;
+  below a comfortable two-pane width it stacks, graph on top and board below.
+  The graph stays mounted across layout changes, so its pan/zoom survives and
+  only the companion pane enters and leaves.
+- **Two floating sheets, one black table — in the split only.** On desktop the
+  split view sits on a black frame: the graph and board are separate warm
+  panels with rounded corners, a 2px gray edge and a tight gap instead of two
+  pages welded together. Graph-only keeps its original full-bleed dependency
+  canvas with no window around it. On compact screens the split sheets go
+  full-bleed for vertical space.
+- **The gutter is the resize control.** Drag the gap between the panels to set
+  the graph/board width (or height when stacked); the cursor and a quiet grip
+  appear on hover, the ratio is saved for this browser, `←/→` (or `↑/↓` when
+  stacked) nudge it from the keyboard, and double-clicking the grip restores the
+  54/46 default. Minimum pane widths keep either side from collapsing into a
+  sliver.
+- **The split rail stays collapsed.** In the split layout the desktop
+  navigation is the 56px icon strip: brand, repo, search, layout, filters,
+  refresh, notes and account. Menus float beside it, and search opens a small
+  floating palette rather than widening the rail. Graph-only keeps the original
+  collapsible rail — 300/264px expanded with labels and overview, 64px collapsed
+  — plus the inline search field and collapse control.
+- **Focus is shared.** Selecting an issue in the graph brings its card or row
+  into view on the board and rings it. Selecting a card/row on the board pans
+  and selects the same node on the graph. Both open the same drawer, so the
+  dependency context and the project context describe one issue at a time. The
+  focus outlives the drawer: closing it keeps both rings in place until another
+  issue is chosen or the graph canvas is clicked.
 - **Views are GitHub's, not unblock's.** Each tab uses the layout, group-by
   field, filter and visible fields configured on GitHub. There is no unblock
-  "Group by" control and the rail's issue filters (scope, milestone, iteration,
-  assignee, open PR) are hidden in board mode. The project view is the source of
-  truth.
+  "Group by" control, and the project view is the source of truth. The rail's
+  issue filters (scope, milestone, iteration, assignee, open PR) stay visible in
+  the split because they still narrow the graph beside the board.
 - **Tabs can be reordered** by dragging them or with `Alt+←/→` on a focused tab.
   GitHub's GraphQL API exposes view order for reads but no mutation to change a
   view's position, so this order is saved in the browser per project; GitHub's
@@ -182,7 +212,7 @@ and the last project/view is remembered per repository.
   listing is cached separately, and a stale listing refreshes in the
   background. Hovering or focusing a view tab warms it, and the dependency
   graph warms the saved board in idle time for repositories already used, so
-  **Layout → Board** is usually a cache hit rather than three network round
+  **Layout → Graph + board** is usually a cache hit rather than three network round
   trips.
 - **Refresh** bypasses the one-hour cache for the project metadata and active
   view. Moves, additions, removals and issue edits rewrite the active view cache
