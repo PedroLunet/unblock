@@ -10,10 +10,11 @@
 	interface Props {
 		board: ProjectBoard;
 		items: ProjectItemRecord[];
+		focusedIssueNumber?: number | null;
 		onissueselect: (issueNumber: number) => void;
 	}
 
-	let { board, items, onissueselect }: Props = $props();
+	let { board, items, focusedIssueNumber = null, onissueselect }: Props = $props();
 
 	const OPTION_COLOR: Record<string, string> = {
 		GRAY: '#8b949e',
@@ -137,8 +138,11 @@
 					{#if issue}
 						<tr
 							class="table-row"
+							class:is-focused={focusedIssueNumber === issue.number}
 							role="button"
 							tabindex="0"
+							data-issue-number={issue.number}
+							aria-pressed={focusedIssueNumber === issue.number}
 							aria-label={`#${issue.number} ${issue.title}`}
 							onclick={() => openIssue(item)}
 							onkeydown={(event) => handleKeydown(event, item)}
@@ -276,7 +280,7 @@
 		min-height: 0;
 		flex: 1;
 		overflow: auto;
-		background: var(--color-paper);
+		background: transparent;
 	}
 
 	.project-table {
@@ -296,7 +300,9 @@
 		box-sizing: border-box;
 		padding: 9px 12px;
 		border-bottom: 1px solid var(--color-line);
-		background: color-mix(in oklab, var(--color-paper) 92%, var(--color-canvas));
+		background: color-mix(in oklab, var(--color-paper) 92%, transparent);
+		-webkit-backdrop-filter: blur(8px);
+		backdrop-filter: blur(8px);
 		color: var(--color-quiet);
 		font-size: 10px;
 		font-weight: 600;
@@ -313,6 +319,7 @@
 		border-bottom: 1px solid color-mix(in oklab, var(--color-line) 65%, transparent);
 		overflow: hidden;
 		vertical-align: middle;
+		transition: background-color 110ms ease;
 	}
 
 	.table-row {
@@ -328,8 +335,14 @@
 		background: color-mix(in oklab, var(--color-brand) 6%, transparent);
 	}
 
-	.table-row:hover td {
-		background: color-mix(in oklab, var(--color-chip) 55%, transparent);
+	.table-row:active td {
+		background: color-mix(in oklab, var(--color-chip) 82%, transparent);
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.table-row:hover td {
+			background: color-mix(in oklab, var(--color-chip) 55%, transparent);
+		}
 	}
 
 	@media (min-width: 768px) {
@@ -337,23 +350,42 @@
 			position: sticky;
 			left: 0;
 			z-index: 2;
-			background: color-mix(in oklab, var(--color-paper) 92%, var(--color-canvas));
+			background: color-mix(in oklab, var(--color-paper) 96%, var(--color-canvas));
 		}
 
 		.project-table tbody td:first-child {
 			position: sticky;
 			left: 0;
 			z-index: 1;
-			background: var(--color-paper);
+			background: color-mix(in oklab, var(--color-paper) 64%, var(--color-canvas));
 		}
 
-		.table-row:hover td:first-child {
-			background: color-mix(in oklab, var(--color-chip) 55%, var(--color-paper));
+		@media (hover: hover) and (pointer: fine) {
+			.table-row:hover td:first-child {
+				background: color-mix(in oklab, var(--color-chip) 55%, var(--color-paper));
+			}
 		}
 
 		.table-row:focus-visible td:first-child {
 			background: color-mix(in oklab, var(--color-brand) 6%, var(--color-paper));
 		}
+
+		.table-row:active td:first-child {
+			background: color-mix(in oklab, var(--color-chip) 82%, var(--color-paper));
+		}
+
+		.table-row.is-focused td:first-child {
+			background: color-mix(in oklab, var(--color-brand) 9%, var(--color-paper));
+			box-shadow: inset 2px 0 0 var(--color-brand);
+		}
+	}
+
+	.table-row.is-focused td {
+		background: color-mix(in oklab, var(--color-brand) 8%, transparent);
+	}
+
+	.table-row.is-focused .item-title {
+		font-weight: 600;
 	}
 
 	.title-cell {

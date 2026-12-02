@@ -7,10 +7,11 @@
 	interface Props {
 		board: ProjectBoard;
 		items: ProjectItemRecord[];
+		focusedIssueNumber?: number | null;
 		onissueselect: (issueNumber: number) => void;
 	}
 
-	let { board, items, onissueselect }: Props = $props();
+	let { board, items, focusedIssueNumber = null, onissueselect }: Props = $props();
 
 	const monthFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' });
 	const dayFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
@@ -157,10 +158,14 @@
 				</div>
 
 				{#each ranges as entry (entry.item.id)}
+					{@const focused = entry.item.issue?.number === focusedIssueNumber}
 					<div
 						class="roadmap-row"
+						class:is-focused={focused}
 						role="button"
 						tabindex="0"
+						data-issue-number={entry.item.issue?.number}
+						aria-pressed={focused}
 						aria-label={entry.item.issue
 							? `#${entry.item.issue.number} ${entry.item.issue.title}`
 							: 'Project item'}
@@ -217,7 +222,7 @@
 		min-height: 0;
 		flex: 1;
 		flex-direction: column;
-		background: var(--color-paper);
+		background: transparent;
 	}
 
 	.roadmap-caption {
@@ -256,7 +261,9 @@
 		top: 0;
 		z-index: 2;
 		border-bottom: 1px solid var(--color-line);
-		background: color-mix(in oklab, var(--color-paper) 94%, var(--color-canvas));
+		background: color-mix(in oklab, var(--color-paper) 92%, transparent);
+		-webkit-backdrop-filter: blur(8px);
+		backdrop-filter: blur(8px);
 	}
 
 	.roadmap-label-head {
@@ -264,7 +271,7 @@
 		left: 0;
 		z-index: 3;
 		padding: 9px 16px;
-		background: color-mix(in oklab, var(--color-paper) 94%, var(--color-canvas));
+		background: color-mix(in oklab, var(--color-paper) 96%, var(--color-canvas));
 		color: var(--color-quiet);
 		font-size: 10px;
 		font-weight: 600;
@@ -291,6 +298,7 @@
 		border-bottom: 1px solid color-mix(in oklab, var(--color-line) 65%, transparent);
 		cursor: pointer;
 		outline: none;
+		transition: background-color 110ms ease;
 	}
 
 	.roadmap-row:last-child {
@@ -305,12 +313,41 @@
 		background: color-mix(in oklab, var(--color-brand) 6%, var(--color-paper));
 	}
 
-	.roadmap-row:hover {
-		background: color-mix(in oklab, var(--color-chip) 55%, transparent);
+	.roadmap-row:active {
+		background: color-mix(in oklab, var(--color-chip) 82%, transparent);
 	}
 
-	.roadmap-row:hover .roadmap-item {
-		background: color-mix(in oklab, var(--color-chip) 55%, var(--color-paper));
+	.roadmap-row:active .roadmap-item {
+		background: color-mix(in oklab, var(--color-chip) 82%, var(--color-paper));
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.roadmap-row:hover {
+			background: color-mix(in oklab, var(--color-chip) 55%, transparent);
+		}
+
+		.roadmap-row:hover .roadmap-item {
+			background: color-mix(in oklab, var(--color-chip) 55%, var(--color-paper));
+		}
+
+		.roadmap-row:hover .roadmap-bar-fill {
+			background: color-mix(in oklab, var(--bar-color, var(--color-brand)) 70%, var(--color-paper));
+			box-shadow: inset 0 0 0 1px
+				color-mix(in oklab, var(--bar-color, var(--color-brand-deep)) 44%, transparent);
+		}
+	}
+
+	.roadmap-row.is-focused {
+		background: color-mix(in oklab, var(--color-brand) 7%, transparent);
+	}
+
+	.roadmap-row.is-focused .roadmap-item {
+		background: color-mix(in oklab, var(--color-brand) 9%, var(--color-paper));
+		box-shadow: inset 2px 0 0 var(--color-brand);
+	}
+
+	.roadmap-row.is-focused .item-title {
+		font-weight: 600;
 	}
 
 	.roadmap-item {
@@ -321,9 +358,10 @@
 		min-width: 0;
 		align-items: center;
 		gap: 6px;
-		background: var(--color-paper);
+		background: color-mix(in oklab, var(--color-paper) 64%, var(--color-canvas));
 		padding: 10px 16px;
 		overflow: hidden;
+		transition: background-color 110ms ease;
 	}
 
 	.state-dot {
@@ -405,7 +443,7 @@
 	.roadmap-bar {
 		grid-row: 1;
 		z-index: 1;
-		height: 22px;
+		height: 20px;
 		align-self: center;
 		padding: 2px;
 	}
@@ -418,6 +456,9 @@
 		background: color-mix(in oklab, var(--bar-color, var(--color-brand)) 62%, var(--color-paper));
 		box-shadow: inset 0 0 0 1px
 			color-mix(in oklab, var(--bar-color, var(--color-brand-deep)) 32%, transparent);
+		transition:
+			background-color 140ms ease,
+			box-shadow 140ms ease;
 	}
 
 	.roadmap-empty {
@@ -461,7 +502,9 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.roadmap-row {
+		.roadmap-row,
+		.roadmap-item,
+		.roadmap-bar-fill {
 			transition: none;
 		}
 	}

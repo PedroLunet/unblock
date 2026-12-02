@@ -48,6 +48,8 @@
 		issues: IssueRecord[];
 		/** Every loaded repository issue (for the "add existing" search). */
 		allIssues: IssueRecord[];
+		/** The issue in focus on the graph; the board mirrors that selection. */
+		focusedIssueNumber?: number | null;
 		onprojectchange: (projectId: string) => void;
 		onviewchange: (viewNumber: number) => void;
 		/** Warm a tab on hover/focus so selecting it is a cache hit. */
@@ -86,6 +88,7 @@
 		authNext,
 		issues,
 		allIssues,
+		focusedIssueNumber = null,
 		onprojectchange,
 		onviewchange,
 		onprefetchview,
@@ -190,6 +193,31 @@
 
 	let activeView = $derived(board?.activeView ?? null);
 	let selectedViewNumber = $derived(activeViewNumber ?? activeView?.number ?? null);
+	let boardRoot = $state<HTMLElement | null>(null);
+	/** Selection plus active view: both changes should bring the card back. */
+	let revealKey = $derived(`${focusedIssueNumber ?? ''}:${board?.activeView.number ?? ''}`);
+	let lastRevealKey = '';
+
+	$effect(() => {
+		const key = revealKey;
+		const number = focusedIssueNumber;
+		if (number === null || key === lastRevealKey) return;
+		lastRevealKey = key;
+		void tick().then(() => revealIssue(number));
+	});
+
+	/** Bring a graph-focused issue into view inside whichever layout is open. */
+	function revealIssue(number: number): void {
+		const root = boardRoot;
+		if (!root) return;
+		const target = root.querySelector<HTMLElement>(`[data-issue-number="${number}"]`);
+		if (!target) return;
+		target.scrollIntoView({
+			block: 'nearest',
+			inline: 'nearest',
+			behavior: motion.current ? 'auto' : 'smooth'
+		});
+	}
 	let isViewSwitching = $derived(
 		!!board && activeViewNumber !== null && activeViewNumber !== board.activeView.number
 	);
@@ -234,6 +262,9 @@
 		return map;
 	});
 	let items = $derived((board?.items ?? []).filter((item) => item.issue !== null));
+	let focusedInView = $derived(
+		focusedIssueNumber === null || items.some((item) => item.issue?.number === focusedIssueNumber)
+	);
 	let columns = $derived.by((): Column[] => {
 		if (!board || !groupField) return [];
 		const known = new Set(groupField.options.map((option) => option.id));
@@ -849,7 +880,7 @@
 	}
 </script>
 
-<div class="project-board">
+<div class="project-board" bind:this={boardRoot}>
 	{#if sessionLoading && !board}
 		<LoadingState title="Opening project board" step="Checking your GitHub session…" />
 	{:else if !signedIn}
@@ -973,175 +1004,178 @@
 		/>
 	{:else}
 		<header class="project-header">
-			<div class="project-title-row">
-				<div class="project-identity">
-					<span class="project-mark" aria-hidden="true">
-						<Icon name={viewIcon(board.activeView.layout)} size={16} />
-					</span>
-					<div class="project-copy">
-						<div class="project-title-line">
-							<h2 class="project-title">{board.title}</h2>
-							<span class="project-number">#{board.number}</span>
-							<a
-								class="project-link"
-								href={board.url}
-								target="_blank"
-								rel="external noreferrer"
-								title="Open project on GitHub"
-							>
-								<Icon name="external" size={12} />
-							</a>
-						</div>
-						<p class="project-subtitle">
-							<span>{owner}/{repo}</span>
-							{#if board.activeView.layout === 'BOARD_LAYOUT' && groupField}
-								<span class="project-subtitle-sep" aria-hidden="true">·</span>
-								<span>Grouped by <strong>{groupField.name}</strong></span>
-							{/if}
-						</p>
-					</div>
-				</div>
-
-				<div class="project-actions">
-					{#if projects.length > 1}
-						<label class="project-switch">
-							<span class="sr-only">Project</span>
-							<select
-								class="toolbar-select"
-								value={selectedProjectId}
-								onchange={handleProjectChange}
-								aria-label="Project board"
-							>
-								{#each projects as project (project.id)}
-									<option value={project.id}>
-										{project.title}{project.closed ? ' (closed)' : ''}
-									</option>
-								{/each}
-							</select>
-						</label>
-					{/if}
-					{#if !canWriteProjects}
-						<form method="GET" action={resolve('/auth/github/start')} class="toolbar-form">
-							<input type="hidden" name="next" value={authNext} />
-							<input type="hidden" name="project-write" value="1" />
-							<button type="submit" class="toolbar-action is-quiet">Enable board editing</button>
-						</form>
-					{/if}
-					<button
-						type="button"
-						class="toolbar-action is-icon-compact"
-						disabled={refreshing}
-						aria-busy={refreshing}
-						aria-label={refreshing ? 'Refreshing project' : 'Refresh project'}
-						onclick={onrefresh}
-						title="Refetch the project from GitHub"
-					>
-						<span class="toolbar-icon" class:is-spinning={refreshing}>
-							<Icon name="refresh" size={13} />
-						</span>
-						<span class="toolbar-text">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
-					</button>
-					{#if canCreateIssues && canWriteProjects}
-						<button type="button" class="toolbar-primary" onclick={openCreateFromToolbar}>
-							<Icon name="plus" size={13} />
-							New issue
-						</button>
-					{/if}
-				</div>
-			</div>
-
-			<div class="view-bar">
-				<nav class="view-tabs" bind:this={tabsEl} aria-label="Project views">
-					{#each board.views as view (view.id)}
-						<button
-							type="button"
-							class="view-tab"
-							class:is-active={selectedViewNumber === view.number}
-							class:is-pending={isViewSwitching && activeViewNumber === view.number}
-							class:is-dragging-tab={tabDrag?.view.number === view.number}
-							aria-pressed={selectedViewNumber === view.number}
-							aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
-							data-view-tab={view.number}
-							title={`${view.name} · drag or Alt+←/→ to reorder (saved in this browser)`}
-							onpointerenter={(event) => {
-								if (event.pointerType !== 'touch') scheduleViewPrefetch(view);
-							}}
-							onpointerdown={(event) => startTabPointer(event, view)}
-							onkeydown={(event) => handleTabKeydown(event, view)}
-							onfocus={() => scheduleViewPrefetch(view)}
-							onclick={() => {
-								cancelViewPrefetch();
-								if (suppressTabClick || tabDrag) return;
-								onviewchange(view.number);
-							}}
-						>
-							<Icon name={viewIcon(view.layout)} size={12} />
-							<span>{view.name}</span>
-						</button>
-					{/each}
-					{#if tabInsertX !== null && tabDrag}
-						<span class="view-insert" style={`left: ${tabInsertX}px`} aria-hidden="true"></span>
-					{/if}
+			<div class="project-identity">
+				<div class="project-title-line">
+					<span class="project-dot" aria-hidden="true"></span>
+					<h2 class="project-title" title={board.title}>{board.title}</h2>
+					<span class="project-number">#{board.number}</span>
 					<a
-						class="view-add"
+						class="project-link"
 						href={board.url}
 						target="_blank"
 						rel="external noreferrer"
-						title="Create a view on GitHub"
-						aria-label="Create a view on GitHub"
+						title="Open project on GitHub"
+						aria-label={`Open ${board.title} on GitHub`}
 					>
-						<Icon name="plus" size={13} />
+						<Icon name="external" size={12} />
 					</a>
-					{#if tabIndicatorReady}
-						<span
-							class="view-tab-indicator"
-							style={`transform: translateX(${tabIndicatorX}px); width: ${tabIndicatorWidth}px;`}
-							aria-hidden="true"
-						></span>
+					{#if board.activeView.layout === 'BOARD_LAYOUT' && groupField}
+						<span class="project-subtitle">
+							<span class="project-subtitle-sep" aria-hidden="true">·</span>
+							<span>Grouped by <strong>{groupField.name}</strong></span>
+						</span>
 					{/if}
-				</nav>
-
-				<div class="view-toolbar">
-					<div class="view-toolbar-meta">
-						{#if board.activeView.filter}
-							<span class="view-filter" title={board.activeView.filter}>
-								<Icon name="search" size={11} />
-								<span>{board.activeView.filter}</span>
-							</span>
-						{/if}
-						{#if !board.filterApplied}
-							<span class="view-warning" title={board.filterWarning ?? undefined}>
-								Filter not applied
-							</span>
-						{/if}
-						{#if board.stale}
-							<span
-								class="view-hidden"
-								title="GitHub could not be reached. Showing the last saved copy of this view."
-							>
-								<Icon name="info" size={11} />
-								Saved copy
-							</span>
-						{/if}
-						{#if hiddenItems > 0}
-							<span class="view-hidden" title={hiddenCopy}>
-								<Icon name="info" size={11} />
-								{hiddenItems} hidden
-							</span>
-						{/if}
-					</div>
-					<span class="view-count">
-						{visibleCount}{#if issueTotal > visibleCount}<span class="view-total">
-								of {issueTotal}
-							</span>{/if}
-						items
-					</span>
 				</div>
+			</div>
 
-				{#if isViewSwitching || revalidating}
-					<span class="view-progress" aria-hidden="true"><span></span></span>
+			<nav class="view-tabs" bind:this={tabsEl} aria-label="Project views">
+				{#each board.views as view (view.id)}
+					<button
+						type="button"
+						class="view-tab"
+						class:is-active={selectedViewNumber === view.number}
+						class:is-pending={isViewSwitching && activeViewNumber === view.number}
+						class:is-dragging-tab={tabDrag?.view.number === view.number}
+						aria-pressed={selectedViewNumber === view.number}
+						aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
+						data-view-tab={view.number}
+						title={`${view.name} · drag or Alt+←/→ to reorder (saved in this browser)`}
+						onpointerenter={(event) => {
+							if (event.pointerType !== 'touch') scheduleViewPrefetch(view);
+						}}
+						onpointerdown={(event) => startTabPointer(event, view)}
+						onkeydown={(event) => handleTabKeydown(event, view)}
+						onfocus={() => scheduleViewPrefetch(view)}
+						onclick={() => {
+							cancelViewPrefetch();
+							if (suppressTabClick || tabDrag) return;
+							onviewchange(view.number);
+						}}
+					>
+						<Icon name={viewIcon(view.layout)} size={12} />
+						<span>{view.name}</span>
+					</button>
+				{/each}
+				{#if tabInsertX !== null && tabDrag}
+					<span class="view-insert" style={`left: ${tabInsertX}px`} aria-hidden="true"></span>
+				{/if}
+				<a
+					class="view-add"
+					href={board.url}
+					target="_blank"
+					rel="external noreferrer"
+					title="Create a view on GitHub"
+					aria-label="Create a view on GitHub"
+				>
+					<Icon name="plus" size={13} />
+				</a>
+				{#if tabIndicatorReady}
+					<span
+						class="view-tab-indicator"
+						style={`transform: translateX(${tabIndicatorX}px); width: ${tabIndicatorWidth}px;`}
+						aria-hidden="true"
+					></span>
+				{/if}
+			</nav>
+
+			<div class="view-toolbar">
+				<div class="view-toolbar-meta">
+					{#if board.activeView.filter}
+						<span class="view-filter" title={board.activeView.filter}>
+							<Icon name="search" size={11} />
+							<span>{board.activeView.filter}</span>
+						</span>
+					{/if}
+					{#if !board.filterApplied}
+						<span class="view-warning" title={board.filterWarning ?? undefined}>
+							<Icon name="alert" size={11} />
+							Filter not applied
+						</span>
+					{/if}
+					{#if board.stale}
+						<span
+							class="view-hidden"
+							title="GitHub could not be reached. Showing the last saved copy of this view."
+						>
+							<Icon name="info" size={11} />
+							Saved copy
+						</span>
+					{/if}
+					{#if hiddenItems > 0}
+						<span class="view-hidden" title={hiddenCopy}>
+							<Icon name="info" size={11} />
+							{hiddenItems} hidden
+						</span>
+					{/if}
+					{#if !focusedInView && focusedIssueNumber !== null && !isViewSwitching && !loading}
+						<span
+							class="view-hidden"
+							title="The issue in focus on the graph is not part of this GitHub view."
+						>
+							<Icon name="info" size={11} />
+							#{focusedIssueNumber} not in this view
+						</span>
+					{/if}
+				</div>
+				<span
+					class="view-count"
+					title={groupField ? `Grouped by ${groupField.name}` : 'Items in this view'}
+				>
+					<span class="view-count-number">{visibleCount}</span>
+					{#if issueTotal > visibleCount}<span class="view-total">of {issueTotal}</span>{/if}
+					items
+				</span>
+			</div>
+
+			<div class="project-actions">
+				{#if projects.length > 1}
+					<label class="project-switch">
+						<span class="sr-only">Project</span>
+						<select
+							class="toolbar-select"
+							value={selectedProjectId}
+							onchange={handleProjectChange}
+							aria-label="Project board"
+						>
+							{#each projects as project (project.id)}
+								<option value={project.id}>
+									{project.title}{project.closed ? ' (closed)' : ''}
+								</option>
+							{/each}
+						</select>
+					</label>
+				{/if}
+				{#if !canWriteProjects}
+					<form method="GET" action={resolve('/auth/github/start')} class="toolbar-form">
+						<input type="hidden" name="next" value={authNext} />
+						<input type="hidden" name="project-write" value="1" />
+						<button type="submit" class="toolbar-action is-quiet">Enable board editing</button>
+					</form>
+				{/if}
+				<button
+					type="button"
+					class="toolbar-action is-icon-compact"
+					disabled={refreshing}
+					aria-busy={refreshing}
+					aria-label={refreshing ? 'Refreshing project' : 'Refresh project'}
+					onclick={onrefresh}
+					title="Refetch the project from GitHub"
+				>
+					<span class="toolbar-icon" class:is-spinning={refreshing}>
+						<Icon name="refresh" size={13} />
+					</span>
+				</button>
+				{#if canCreateIssues && canWriteProjects}
+					<button type="button" class="toolbar-primary" onclick={openCreateFromToolbar}>
+						<Icon name="plus" size={13} />
+						New issue
+					</button>
 				{/if}
 			</div>
+
+			{#if isViewSwitching || revalidating}
+				<span class="view-progress" aria-hidden="true"><span></span></span>
+			{/if}
 		</header>
 
 		<span class="sr-only" role="status" aria-live="polite">{liveStatus}</span>
@@ -1161,7 +1195,8 @@
 					in:fly={{ y: 8, duration: motion.current ? 0 : 180, easing: cubicOut }}
 					out:fade={{ duration: motion.current ? 0 : 110 }}
 				>
-					{moveError}
+					<Icon name="alert" size={12} />
+					<span>{moveError}</span>
 					<button type="button" aria-label="Dismiss" onclick={() => (moveError = null)}>
 						<Icon name="x" size={12} />
 					</button>
@@ -1182,11 +1217,11 @@
 
 		{#if board.activeView.layout === 'TABLE_LAYOUT'}
 			<div class="view-sheet">
-				<ProjectTable {board} {items} {onissueselect} />
+				<ProjectTable {board} {items} {focusedIssueNumber} {onissueselect} />
 			</div>
 		{:else if board.activeView.layout === 'ROADMAP_LAYOUT'}
 			<div class="view-sheet">
-				<ProjectRoadmap {board} {items} {onissueselect} />
+				<ProjectRoadmap {board} {items} {focusedIssueNumber} {onissueselect} />
 			</div>
 		{:else if !groupField}
 			<div class="board-state">
@@ -1246,6 +1281,7 @@
 								{#each column.items as item (item.id)}
 									{@const issue = issueFor(item)}
 									{@const info = iterationInfo(issue)}
+									{@const focused = focusedIssueNumber === issue.number}
 									<div
 										class="board-card"
 										class:can-drag={canWriteProjects}
@@ -1255,13 +1291,16 @@
 										role="button"
 										tabindex="0"
 										data-item-id={item.id}
+										data-issue-number={issue.number}
 										aria-label={`#${issue.number} ${issue.title}`}
+										aria-pressed={focused}
 										onclick={() => openIssue(issue)}
 										onkeydown={(event) => handleCardKeydown(event, issue)}
 										onpointerdown={(event) => startCardPointer(event, item)}
 									>
 										<IssueCard
 											{issue}
+											selected={focused}
 											openBlockers={openBlockers(issue)}
 											resolvedBlockers={resolvedBlockers(issue)}
 											iteration={info.iteration}
@@ -1520,70 +1559,52 @@
 	}
 
 	/*
-	 * The project header is a floating surface on the same canvas as the
-	 * dependency graph, not a page band. It borrows the legend/column frame
-	 * language so switching layouts reads as one workspace.
+	 * The project header is canvas chrome, not a page band. It stays on the
+	 * same flat warm canvas as the dependency graph and borrows the frame
+	 * language: a brand tick, a quiet title, an ink underline for the active
+	 * view. No enclosing card, so the board reads as another vision of the
+	 * same workspace.
 	 */
 	.project-header {
 		position: relative;
+		display: grid;
+		grid-template-columns: minmax(0, max-content) minmax(0, 1fr) max-content max-content;
+		grid-template-areas: 'identity tabs toolbar actions';
 		flex: none;
-		margin: 12px 20px 0;
-		overflow: hidden;
-		border: 1px solid color-mix(in oklab, var(--color-warm) 88%, white);
-		border-radius: 14px;
-		background: color-mix(in oklab, var(--color-paper) 92%, transparent);
-		box-shadow:
-			0 1px 2px rgb(16 16 16 / 0.04),
-			0 1px 0 rgb(255 255 255 / 0.7) inset;
-		-webkit-backdrop-filter: blur(10px);
-		backdrop-filter: blur(10px);
-	}
-
-	.project-title-row {
-		display: flex;
-		flex-wrap: wrap;
 		align-items: center;
-		justify-content: space-between;
-		gap: 8px 16px;
-		padding: 9px 12px 8px 14px;
+		gap: 4px 14px;
+		padding: 9px 20px 5px;
 	}
 
 	.project-identity {
 		display: flex;
+		grid-area: identity;
 		min-width: 0;
 		align-items: center;
-		gap: 8px;
-	}
-
-	.project-mark {
-		display: grid;
-		width: 20px;
-		height: 20px;
-		flex: none;
-		place-items: center;
-		color: var(--color-quiet);
-	}
-
-	.project-copy {
-		display: flex;
-		flex-wrap: wrap;
-		min-width: 0;
-		align-items: baseline;
-		gap: 2px 8px;
 	}
 
 	.project-title-line {
 		display: flex;
 		min-width: 0;
-		align-items: baseline;
+		align-items: center;
 		gap: 6px;
+	}
+
+	/* The same 6px brand tick that labels a chain frame on the graph. */
+	.project-dot {
+		width: 6px;
+		height: 6px;
+		flex: none;
+		margin-right: 1px;
+		border-radius: 2px;
+		background: var(--color-brand);
 	}
 
 	.project-title {
 		margin: 0;
 		overflow: hidden;
 		color: var(--color-ink);
-		font-size: 13.5px;
+		font-size: 13px;
 		font-weight: 600;
 		letter-spacing: -0.015em;
 		line-height: 1.25;
@@ -1595,31 +1616,47 @@
 		flex: none;
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
-		font-size: 9.5px;
+		font-size: 9px;
+		letter-spacing: -0.01em;
+		line-height: 1.2;
 	}
 
 	.project-link {
-		display: inline-flex;
+		display: inline-grid;
+		width: 24px;
+		height: 24px;
 		flex: none;
+		margin: -4px;
+		place-items: center;
+		border-radius: 5px;
 		color: var(--color-quiet);
 		text-decoration: none;
+		transition:
+			background-color 120ms ease,
+			color 120ms ease,
+			transform 100ms ease-out;
+	}
+
+	.project-link:active {
+		transform: scale(0.94);
 	}
 
 	.project-link:focus-visible {
-		border-radius: 3px;
+		border-radius: 5px;
 		outline: 2px solid var(--color-brand-strong);
-		outline-offset: 2px;
+		outline-offset: 1px;
 	}
 
 	.project-subtitle {
 		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
+		min-width: 0;
+		align-items: baseline;
 		gap: 6px;
 		margin: 0;
 		color: var(--color-quiet);
-		font-size: 10.5px;
-		line-height: 1.4;
+		font-size: 10px;
+		line-height: 1.3;
+		white-space: nowrap;
 	}
 
 	.project-subtitle strong {
@@ -1628,38 +1665,36 @@
 	}
 
 	.project-subtitle-sep {
-		opacity: 0.6;
+		opacity: 0.55;
 	}
 
 	.project-actions {
 		display: flex;
-		flex-wrap: wrap;
+		grid-area: actions;
+		min-width: 0;
+		flex-wrap: nowrap;
 		align-items: center;
 		justify-content: flex-end;
-		gap: 8px;
+		justify-self: end;
+		gap: 2px;
 	}
 
 	.project-switch {
 		display: flex;
-	}
-
-	.view-bar {
-		position: relative;
-		display: flex;
-		align-items: stretch;
-		min-height: 38px;
-		padding-right: 12px;
-		border-top: 1px solid color-mix(in oklab, var(--color-line) 82%, transparent);
+		margin-right: 4px;
 	}
 
 	.view-tabs {
 		position: relative;
 		display: flex;
+		grid-area: tabs;
+		width: max-content;
+		max-width: 100%;
 		min-width: 0;
-		flex: 1 1 auto;
-		align-items: stretch;
-		gap: 2px;
-		padding: 0 4px 0 14px;
+		align-items: center;
+		justify-self: start;
+		gap: 1px;
+		padding: 0 0 0 8px;
 		overflow-x: auto;
 		scrollbar-width: none;
 	}
@@ -1671,18 +1706,19 @@
 	.view-tab {
 		position: relative;
 		display: inline-flex;
-		height: 38px;
+		height: 28px;
 		flex: none;
 		align-items: center;
-		gap: 7px;
-		padding: 0 11px;
+		gap: 6px;
+		padding: 0 9px;
 		border: 0;
-		border-radius: 5px 5px 0 0;
+		border-radius: 5px;
 		background: transparent;
 		color: var(--color-muted);
 		font-family: inherit;
-		font-size: 12.5px;
+		font-size: 11.5px;
 		font-weight: 500;
+		letter-spacing: -0.005em;
 		cursor: grab;
 		/* Horizontal touch gestures pan the strip; reordering is a mouse/pen drag. */
 		touch-action: pan-x;
@@ -1690,11 +1726,14 @@
 		white-space: nowrap;
 		transition:
 			background-color 120ms ease,
-			opacity 120ms ease;
+			color 120ms ease,
+			opacity 120ms ease,
+			transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
 	}
 
 	.view-tab:active {
 		cursor: grabbing;
+		transform: scale(0.98);
 	}
 
 	.view-tab.is-dragging-tab {
@@ -1763,15 +1802,16 @@
 		color: var(--color-ink);
 	}
 
-	/* One shared underline slides from the old tab to the new one. */
+	/* One shared underline slides from the old tab to the new one. Ink, not
+	   brand, so the chrome stays as quiet as the graph legend. */
 	.view-tab-indicator {
 		position: absolute;
 		bottom: 0;
 		left: 0;
 		z-index: 2;
-		height: 2px;
-		border-radius: 2px 2px 0 0;
-		background: var(--color-brand-strong);
+		height: 1.5px;
+		border-radius: 2px;
+		background: var(--color-ink);
 		pointer-events: none;
 		transition:
 			transform 180ms cubic-bezier(0.23, 1, 0.32, 1),
@@ -1779,26 +1819,30 @@
 	}
 
 	.view-tab.is-pending {
-		opacity: 0.6;
+		opacity: 0.55;
 	}
 
 	.view-tab:focus-visible {
 		outline: 2px solid var(--color-brand-strong);
-		outline-offset: -2px;
+		outline-offset: -1px;
 	}
 
 	.view-add {
 		display: grid;
-		width: 32px;
+		width: 24px;
+		height: 24px;
 		flex: none;
+		margin-left: 2px;
 		place-items: center;
 		border-radius: 5px;
 		color: var(--color-quiet);
 		text-decoration: none;
+		opacity: 0.7;
 		transition:
 			background-color 120ms ease,
 			color 120ms ease,
-			transform 100ms ease-out;
+			opacity 120ms ease,
+			transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
 	}
 
 	.view-add:active {
@@ -1807,26 +1851,23 @@
 
 	.view-add:focus-visible {
 		outline: 2px solid var(--color-brand-strong);
-		outline-offset: -2px;
+		outline-offset: 1px;
 	}
 
 	.view-toolbar {
 		display: flex;
-		flex: none;
-		align-items: center;
-		justify-content: flex-end;
-		gap: 12px;
+		grid-area: toolbar;
 		min-width: 0;
-		margin-left: 8px;
-		padding-left: 12px;
-		border-left: 1px solid color-mix(in oklab, var(--color-line) 82%, transparent);
+		align-items: center;
+		justify-self: start;
+		gap: 10px;
 	}
 
 	.view-toolbar-meta {
 		display: flex;
 		min-width: 0;
 		align-items: center;
-		gap: 10px;
+		gap: 8px;
 		overflow: hidden;
 	}
 
@@ -1836,15 +1877,15 @@
 		max-width: 210px;
 		align-items: center;
 		gap: 5px;
-		padding: 3px 7px;
+		padding: 2px 6px;
 		overflow: hidden;
 		border: 1px solid var(--color-chip-line);
-		border-radius: 5px;
+		border-radius: 4px;
 		background: var(--color-chip);
 		color: var(--color-muted);
 		font-family: var(--font-mono);
-		font-size: 9.5px;
-		line-height: 1.3;
+		font-size: 9px;
+		line-height: 1.35;
 	}
 
 	.view-filter span {
@@ -1854,8 +1895,15 @@
 	}
 
 	.view-warning {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 2px 6px;
+		border: 1px solid color-mix(in oklab, var(--color-alert) 22%, var(--color-line));
+		border-radius: 4px;
+		background: color-mix(in oklab, var(--color-alert) 4%, var(--color-paper));
 		color: var(--color-alert-strong);
-		font-size: 10.5px;
+		font-size: 9.5px;
 		white-space: nowrap;
 	}
 
@@ -1864,7 +1912,7 @@
 		align-items: center;
 		gap: 4px;
 		color: var(--color-quiet);
-		font-size: 10.5px;
+		font-size: 10px;
 		white-space: nowrap;
 		cursor: help;
 	}
@@ -1877,21 +1925,28 @@
 	.view-count {
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
-		font-size: 10.5px;
+		font-size: 9.5px;
+		line-height: 1.3;
 		white-space: nowrap;
 	}
 
+	.view-count-number {
+		color: var(--color-muted);
+		font-variant-numeric: tabular-nums;
+	}
+
 	.view-total {
+		margin-left: 3px;
 		opacity: 0.7;
 	}
 
 	.view-progress {
 		position: absolute;
-		right: 0;
+		right: 20px;
 		bottom: 0;
-		left: 0;
+		left: 20px;
 		z-index: 4;
-		height: 2px;
+		height: 1.5px;
 		overflow: hidden;
 		pointer-events: none;
 	}
@@ -1924,15 +1979,15 @@
 	}
 
 	.toolbar-select {
-		height: 30px;
+		height: 28px;
 		max-width: 230px;
-		padding: 0 24px 0 8px;
-		border: 1px solid var(--color-warm);
-		border-radius: 7px;
-		background-color: var(--color-paper);
+		padding: 0 22px 0 7px;
+		border: 1px solid var(--color-line);
+		border-radius: 5px;
+		background-color: color-mix(in oklab, var(--color-paper) 72%, transparent);
 		color: var(--color-ink);
 		font-family: inherit;
-		font-size: 12px;
+		font-size: 11.5px;
 		cursor: pointer;
 	}
 
@@ -1948,12 +2003,12 @@
 	.toolbar-action,
 	.toolbar-primary {
 		display: inline-flex;
-		height: 30px;
+		height: 28px;
 		align-items: center;
 		justify-content: center;
 		gap: 5px;
-		padding: 0 10px;
-		border-radius: 7px;
+		padding: 0 9px;
+		border-radius: 5px;
 		font-family: inherit;
 		font-size: 11.5px;
 		font-weight: 500;
@@ -1963,12 +2018,13 @@
 		transition:
 			background-color 120ms ease,
 			border-color 120ms ease,
-			transform 100ms ease-out;
+			color 120ms ease,
+			transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
 	}
 
 	.toolbar-action:active:not(:disabled),
 	.toolbar-primary:active {
-		transform: scale(0.97);
+		transform: scale(0.96);
 	}
 
 	.toolbar-icon {
@@ -1976,13 +2032,19 @@
 	}
 
 	.toolbar-action {
-		border: 1px solid var(--color-warm);
-		background: var(--color-paper);
+		border: 1px solid transparent;
+		background: transparent;
 		color: var(--color-muted);
+	}
+
+	.toolbar-action.is-icon-compact {
+		width: 28px;
+		padding: 0;
 	}
 
 	.toolbar-action.is-quiet {
 		border-color: transparent;
+		background: transparent;
 		color: var(--color-brand-deep);
 		text-decoration: underline;
 		text-underline-offset: 2px;
@@ -1994,16 +2056,15 @@
 	}
 
 	.toolbar-primary {
-		border: 1px solid var(--color-brand-strong);
-		background: var(--color-brand-strong);
-		color: var(--color-paper);
-		font-weight: 600;
+		border: 1px solid transparent;
+		background: transparent;
+		color: var(--color-muted);
 	}
 
 	.toolbar-action:focus-visible,
 	.toolbar-primary:focus-visible {
 		outline: 2px solid var(--color-brand-strong);
-		outline-offset: 2px;
+		outline-offset: 1px;
 	}
 
 	.is-spinning {
@@ -2048,7 +2109,7 @@
 		display: flex;
 		max-width: 100%;
 		align-items: center;
-		gap: 8px;
+		gap: 7px;
 		padding: 7px 12px;
 		border: 1px solid var(--color-warm);
 		border-radius: 999px;
@@ -2060,6 +2121,10 @@
 		pointer-events: auto;
 	}
 
+	.board-toast :global(svg) {
+		flex: none;
+	}
+
 	.board-toast.is-error {
 		border-color: color-mix(in oklab, var(--color-alert) 28%, var(--color-warm));
 		color: var(--color-alert-strong);
@@ -2067,11 +2132,20 @@
 
 	.board-toast button {
 		display: inline-flex;
+		flex: none;
 		padding: 2px;
 		border: 0;
+		border-radius: 3px;
 		background: transparent;
 		color: inherit;
 		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			opacity 120ms ease;
+	}
+
+	.board-toast button:hover {
+		background: color-mix(in oklab, currentColor 8%, transparent);
 	}
 
 	.board-scroll {
@@ -2085,14 +2159,11 @@
 		display: flex;
 		min-height: 0;
 		flex: 1;
-		margin: 12px 20px 20px;
+		margin: 4px 20px 16px;
 		overflow: hidden;
 		border: 1px solid color-mix(in oklab, var(--color-warm) 88%, white);
-		border-radius: 14px;
-		background: var(--color-paper);
-		box-shadow:
-			0 1px 2px rgb(16 16 16 / 0.04),
-			0 1px 0 rgb(255 255 255 / 0.7) inset;
+		border-radius: 16px;
+		background: color-mix(in oklab, var(--color-paper) 64%, transparent);
 	}
 
 	.board-columns {
@@ -2101,8 +2172,8 @@
 		min-height: 0;
 		flex: 1;
 		align-items: stretch;
-		gap: 16px;
-		padding: 14px 0 20px;
+		gap: 18px;
+		padding: 4px 0 18px;
 		overflow-x: auto;
 		overflow-y: hidden;
 		overscroll-behavior-x: contain;
@@ -2110,7 +2181,7 @@
 	}
 
 	.board-columns.is-busy {
-		opacity: 0.8;
+		opacity: 0.85;
 		transition: opacity 160ms ease;
 	}
 
@@ -2136,9 +2207,10 @@
 
 	.column-head {
 		display: flex;
+		min-height: 38px;
 		align-items: center;
-		gap: 8px;
-		padding: 11px 14px 9px;
+		gap: 7px;
+		padding: 10px 14px 8px;
 	}
 
 	.column-dot {
@@ -2151,10 +2223,10 @@
 
 	.column-name {
 		overflow: hidden;
-		color: var(--color-muted);
-		font-size: 12px;
+		color: var(--color-quiet);
+		font-size: 11px;
 		font-weight: 600;
-		letter-spacing: -0.005em;
+		letter-spacing: 0.005em;
 		line-height: 1.3;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -2175,28 +2247,34 @@
 
 	.column-add {
 		display: grid;
-		width: 26px;
-		height: 26px;
+		width: 24px;
+		height: 24px;
 		margin-left: auto;
 		place-items: center;
 		border: 0;
-		border-radius: 6px;
+		border-radius: 5px;
 		background: transparent;
 		color: var(--color-quiet);
 		cursor: pointer;
+		opacity: 0.5;
 		transition:
 			background-color 120ms ease,
 			color 120ms ease,
-			transform 100ms ease-out;
+			opacity 120ms ease,
+			transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
 	}
 
 	.column-add:active {
-		transform: scale(0.94);
+		transform: scale(0.92);
 	}
 
 	.column-add:focus-visible {
 		outline: 2px solid var(--color-brand-strong);
 		outline-offset: 1px;
+	}
+
+	.board-column:focus-within .column-add {
+		opacity: 1;
 	}
 
 	.column-cards {
@@ -2270,7 +2348,7 @@
 	.column-empty {
 		display: flex;
 		width: 100%;
-		height: 64px;
+		height: 60px;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
@@ -2287,6 +2365,10 @@
 			background-color 120ms ease-out;
 	}
 
+	.column-empty:active {
+		background: color-mix(in oklab, var(--color-brand) 7%, transparent);
+	}
+
 	.column-empty-action {
 		display: inline-flex;
 		align-items: center;
@@ -2300,20 +2382,64 @@
 		outline-offset: 2px;
 	}
 
-	@media (max-width: 767px), (max-height: 540px) {
-		.project-board {
-			/* The graph runs under the fixed top bar; the board needs its
-			   project header fully visible below it. */
-			padding-top: var(--rail-topbar-height, 0px);
-		}
-
+	/* Below a comfortable desktop canvas the chrome becomes two tidy lines:
+	   identity and actions, then the view strip. Same pieces, no wrapper. */
+	@container board-pane (max-width: 960px) {
 		.project-header {
-			margin: 8px 10px 0;
-			border-radius: 12px;
+			grid-template-columns: minmax(0, 1fr) max-content;
+			grid-template-areas:
+				'identity actions'
+				'tabs toolbar';
+			row-gap: 2px;
 		}
 
-		.project-title-row {
-			padding: 8px 10px 7px 12px;
+		.view-tabs {
+			justify-self: stretch;
+			padding-left: 0;
+		}
+
+		.view-toolbar {
+			justify-self: end;
+		}
+	}
+
+	/* A split pane is often narrower than a phone. Tighten the edges and the
+	   columns so the board still reads as columns, not one tunnel. */
+	@container board-pane (max-width: 700px) {
+		.project-header {
+			padding: 7px 12px 3px;
+		}
+
+		.board-scroll {
+			padding: 0 12px;
+		}
+
+		.view-sheet {
+			margin: 2px 12px 12px;
+		}
+
+		.board-columns {
+			gap: 12px;
+		}
+
+		.view-count,
+		.view-hidden {
+			display: none;
+		}
+	}
+
+	/* Grouping context is the first thing to go when the chrome gets tight;
+	   the column labels already spell the field's options out. */
+	@container board-pane (max-width: 1180px) {
+		.project-subtitle {
+			display: none;
+		}
+	}
+
+	@media (max-width: 767px), (max-height: 540px) {
+		.project-header {
+			gap: 2px 8px;
+			padding: 7px 10px 3px;
 		}
 
 		.project-actions {
@@ -2321,35 +2447,31 @@
 		}
 
 		.project-title {
-			font-size: 13px;
+			font-size: 12.5px;
 		}
 
 		.project-subtitle {
 			display: none;
 		}
 
+		.project-link {
+			width: 28px;
+			height: 28px;
+			margin: -6px;
+		}
+
 		.toolbar-action.is-icon-compact {
 			width: 36px;
-			padding: 0;
+			height: 36px;
 		}
 
-		.toolbar-action.is-icon-compact .toolbar-text {
-			display: none;
-		}
-
-		.view-bar {
-			padding-right: 10px;
-		}
-
-		.view-tabs {
-			padding: 0 10px;
+		.view-tab {
+			height: 34px;
+			font-size: 12px;
 		}
 
 		.view-toolbar {
-			justify-content: flex-end;
-			margin-left: 0;
-			padding: 0 0 0 8px;
-			border-left: 0;
+			padding-left: 4px;
 		}
 
 		.view-count,
@@ -2377,12 +2499,13 @@
 		}
 
 		.view-sheet {
-			margin: 10px 10px 16px;
-			border-radius: 12px;
+			margin: 2px 10px 12px;
+			border-radius: 14px;
 		}
 
 		.board-columns {
-			padding: 12px 0 16px;
+			gap: 14px;
+			padding: 0 0 14px;
 		}
 
 		.board-column {
@@ -2416,12 +2539,15 @@
 		}
 
 		.toolbar-primary:hover {
-			background: var(--color-brand-deep);
-		}
-
-		.column-add:hover {
 			background: var(--color-chip);
 			color: var(--color-ink);
+		}
+
+		.column-add:hover,
+		.board-column:hover .column-add {
+			background: var(--color-chip);
+			color: var(--color-ink);
+			opacity: 1;
 		}
 
 		.view-tab:hover {
@@ -2432,15 +2558,33 @@
 		.view-add:hover {
 			background: var(--color-chip);
 			color: var(--color-ink);
+			opacity: 1;
 		}
 
 		.project-link:hover {
+			background: var(--color-chip);
 			color: var(--color-ink);
 		}
 
 		.column-empty:hover {
 			border-color: var(--color-brand);
 			background: color-mix(in oklab, var(--color-brand) 4%, transparent);
+		}
+	}
+
+	@media (pointer: coarse) {
+		.view-tab {
+			height: 36px;
+		}
+
+		.column-add {
+			width: 34px;
+			height: 34px;
+			opacity: 1;
+		}
+
+		.column-empty {
+			height: 68px;
 		}
 	}
 
@@ -2454,6 +2598,7 @@
 		.column-empty,
 		.toolbar-action,
 		.toolbar-primary,
+		.project-link,
 		.state-primary,
 		.state-secondary,
 		.column-add {
@@ -2465,7 +2610,9 @@
 		.state-primary:active,
 		.state-secondary:active,
 		.column-add:active,
-		.view-add:active {
+		.view-add:active,
+		.view-tab:active,
+		.project-link:active {
 			transform: none;
 		}
 

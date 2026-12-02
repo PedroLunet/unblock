@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { Controls, Panel, SvelteFlow, getNodesBounds, useSvelteFlow } from '@xyflow/svelte';
 	import type { Edge, Node } from '@xyflow/svelte';
 	import ChainFrame from './ChainFrame.svelte';
@@ -17,6 +17,10 @@
 		nodes: BoardNode[];
 		edges: Edge[];
 		highlightNodeId?: number | null;
+		/** Space covered by the desktop drawer; keep a focused card clear of it. */
+		focusInsetRight?: number;
+		/** The split gutter is being dragged; defer fitting until release. */
+		isResizing?: boolean;
 		onissueclick: (issueNumber: number) => void;
 		onpaneclick: () => void;
 	}
@@ -25,11 +29,30 @@
 		nodes = $bindable(),
 		edges = $bindable(),
 		highlightNodeId = null,
+		focusInsetRight = 220,
+		isResizing = false,
 		onissueclick,
 		onpaneclick
 	}: Props = $props();
 
 	let hasEdges = $derived(edges.length > 0);
+
+	// Selection is shared with the board pane. Svelte Flow owns click selection,
+	// so mirror the external focus onto the node ring as well as the edges.
+	$effect(() => {
+		const highlighted = highlightNodeId;
+		const nodeId = highlighted === null ? null : `issue-${highlighted}`;
+		untrack(() => {
+			let changed = false;
+			const next = nodes.map((node) => {
+				const selected = node.id === nodeId;
+				if (Boolean(node.selected) === selected) return node;
+				changed = true;
+				return { ...node, selected };
+			});
+			if (changed) nodes = next;
+		});
+	});
 
 	const nodeTypes = { issue: IssueNode, frame: ChainFrame };
 	const edgeTypes = { rounded: RoundedEdge };
@@ -55,6 +78,8 @@
 	let fitTimeout: ReturnType<typeof setTimeout> | null = null;
 	let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 	let lastWidth = 0;
+	let observedWidth = 0;
+	let sizeObserver: ResizeObserver | null = null;
 
 	let displayEdges = $derived.by(() => {
 		const highlighted = highlightNodeId;
@@ -90,22 +115,71 @@
 	onDestroy(() => {
 		cancelFit();
 		if (resizeTimer !== null) clearTimeout(resizeTimer);
+		sizeObserver?.disconnect();
+	});
+
+	// A fit queued just before the pointer grabbed the gutter must not fire
+	// mid-drag and move the graph under the user. Any real pane resize during
+	// the drag is settled once the pointer is released.
+	let resizePending = false;
+	$effect(() => {
+		if (isResizing) {
+			if (resizeTimer !== null) {
+				clearTimeout(resizeTimer);
+				resizeTimer = null;
+			}
+			return;
+		}
+		if (!resizePending) return;
+		resizePending = false;
+		scheduleResizeFit();
 	});
 
 	onMount(() => {
 		lastWidth = window.innerWidth;
+		observedWidth = surface?.clientWidth ?? 0;
 		window.addEventListener('resize', handleResize);
-		return () => window.removeEventListener('resize', handleResize);
+		// The rail collapsing and the board pane opening resize the surface
+		// without resizing the window; refit when the canvas itself changes.
+		if (surface && typeof ResizeObserver !== 'undefined') {
+			sizeObserver = new ResizeObserver((entries) => {
+				const width = entries[0]?.contentRect.width ?? 0;
+				if (!observedWidth) {
+					observedWidth = width;
+					return;
+				}
+				if (Math.abs(width - observedWidth) < 48) return;
+				observedWidth = width;
+				if (isResizing) {
+					resizePending = true;
+					return;
+				}
+				scheduleResizeFit();
+			});
+			sizeObserver.observe(surface);
+		}
+		return () => {
+			window.removeEventListener('resize', handleResize);
+			sizeObserver?.disconnect();
+		};
 	});
 
-	/** Keep the board readable when the window rotates or the rail resizes. */
+	/** Keep the graph readable when the window rotates or the pane resizes. */
 	function handleResize(): void {
 		if (Math.abs(window.innerWidth - lastWidth) < 48) return;
 		lastWidth = window.innerWidth;
+		if (isResizing) return;
+		scheduleResizeFit();
+	}
+
+	function scheduleResizeFit(): void {
 		if (resizeTimer !== null) clearTimeout(resizeTimer);
 		resizeTimer = setTimeout(() => {
 			resizeTimer = null;
-			fitView();
+			// A split opens around the issue already in focus; keep it on screen
+			// instead of fitting the whole graph back to a texture.
+			if (highlightNodeId !== null) focusIssue(highlightNodeId);
+			else fitView();
 		}, 240);
 	}
 
@@ -235,9 +309,9 @@
 		const x = node.internals.positionAbsolute.x + width / 2;
 		const y = node.internals.positionAbsolute.y + height / 2;
 		const zoom = Math.max(flow.getZoom(), FOCUS_ZOOM);
-		// The desktop drawer covers the right 460px; keep the focused card clear
-		// of it instead of centering it under the panel.
-		const drawerShift = window.innerWidth >= 1024 ? 220 : 0;
+		// On desktop the drawer covers the right edge; in a split the drawer sits
+		// over the board pane, so the graph card can stay centred.
+		const drawerShift = window.innerWidth >= 1024 ? focusInsetRight : 0;
 		void flow.setCenter(x + drawerShift, y, {
 			zoom,
 			duration: FOCUS_DURATION,
