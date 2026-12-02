@@ -9,14 +9,21 @@
 		<meta name="color-scheme" content="light" />
 		<meta name="text-scale" content="scale" />
 		<script>
-			// Apply the persisted rail width before first paint so a collapsed
-			// workspace never flashes open while Svelte hydrates.
-			try {
-				if (localStorage.getItem('unblock:rail-collapsed') === '1') {
-					document.documentElement.classList.add('rail-collapsed');
+			// Split view always uses the icon rail. The graph keeps the user's
+			// stored expand/collapse choice, applied before first paint.
+			const view = new URLSearchParams(location.search).get('view');
+			const split = view === 'split' || view === 'board';
+			document.documentElement.dataset.workspaceLayout = split ? 'split' : 'graph';
+			if (split) {
+				document.documentElement.classList.add('rail-collapsed');
+			} else {
+				try {
+					if (localStorage.getItem('unblock:rail-collapsed') === '1') {
+						document.documentElement.classList.add('rail-collapsed');
+					}
+				} catch {
+					// Storage may be blocked; the rail simply starts expanded.
 				}
-			} catch {
-				// Storage may be blocked; the rail simply starts expanded.
 			}
 		</script>
 		%sveltekit.head%

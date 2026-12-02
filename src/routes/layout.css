@@ -57,10 +57,15 @@ html {
 }
 
 /* The desktop rail collapses to an icon strip. The board shell pads by the
-   same token, so the canvas reclaims the labels' width in one motion. */
+   same token, so the canvas reclaims the labels' width in one motion. Graph
+   keeps the original 64px strip; the split's icon rail is a tighter 56px. */
 @media (min-width: 768px) and (min-height: 541px) {
 	html.rail-collapsed {
 		--rail-width: 64px;
+	}
+
+	html.rail-collapsed[data-workspace-layout='split'] {
+		--rail-width: 56px;
 	}
 }
 

@@ -5,7 +5,6 @@
 	import { fade } from 'svelte/transition';
 	import type { TransitionConfig } from 'svelte/transition';
 	import { Issue, Ring } from 'loadsv';
-	import { browser } from '$app/env';
 	import { resolve } from '$app/paths';
 	import AuthControls from '#lib/auth/AuthControls.svelte';
 	import { session } from '#lib/auth/session.svelte.ts';
@@ -16,19 +15,18 @@
 	import Drawer from '#lib/ui/Drawer.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 
-	type MenuId = 'view' | 'scope' | 'milestone' | 'iteration' | 'assignee' | 'stats' | 'account';
+	type MenuId =
+		'search' | 'layout' | 'scope' | 'milestone' | 'iteration' | 'assignee' | 'stats' | 'account';
 
 	interface BoardViewCounts {
 		items: number;
 		views: number;
-		fields: number;
-		groups: number;
 	}
 
 	interface Props {
 		owner: string;
 		repo: string;
-		view: 'graph' | 'board';
+		layout: 'graph' | 'split';
 		scope: FetchScope;
 		milestones: string[];
 		iterations: string[];
@@ -45,7 +43,7 @@
 		updatedAt: string | null;
 		authNext: string;
 		onscopechange: (scope: FetchScope) => void;
-		onviewchange: (view: 'graph' | 'board') => void;
+		onlayoutchange: (layout: 'graph' | 'split') => void;
 		onmilestoneschange: (value: string[]) => void;
 		oniterationschange: (value: string[]) => void;
 		onassigneeschange: (value: string[]) => void;
@@ -60,7 +58,7 @@
 	let {
 		owner,
 		repo,
-		view,
+		layout,
 		scope,
 		milestones,
 		iterations,
@@ -85,7 +83,7 @@
 		onsignout,
 		issueIndex = [],
 		onissueselect,
-		onviewchange
+		onlayoutchange
 	}: Props = $props();
 
 	const MENU_GAP = 14;
@@ -97,14 +95,23 @@
 	const updatedDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 	let isMobile = $derived(compact.current);
 
+	/** The graph keeps the old collapsible rail. */
+	function readCollapsed(): boolean {
+		try {
+			return (
+				typeof localStorage !== 'undefined' && localStorage.getItem(RAIL_COLLAPSED_KEY) === '1'
+			);
+		} catch {
+			return false;
+		}
+	}
+
+	let collapsed = $state(readCollapsed());
 	/**
-	 * The collapsed flag is mirrored onto `<html>` (see app.html), so the rail
-	 * paints in its resting width before hydration and never flashes open.
+	 * The split view owns its width budget and always uses the icon strip; the
+	 * graph view keeps the user's expand/collapse choice.
 	 */
-	let collapsed = $state(
-		browser ? document.documentElement.classList.contains('rail-collapsed') : false
-	);
-	let railCollapsed = $derived(collapsed && !isMobile);
+	let railCollapsed = $derived(!isMobile && (layout === 'split' || collapsed));
 	let panelOpen = $state(false);
 	let menu = $state<MenuId | null>(null);
 	let railHint = $derived(railCollapsed && menu === null);
@@ -115,17 +122,20 @@
 	let railEl = $state<HTMLElement | null>(null);
 	let panelToggleEl = $state<HTMLButtonElement | null>(null);
 	let searchInputEl = $state<HTMLInputElement | null>(null);
+	let menuSearchInputEl = $state<HTMLInputElement | null>(null);
+
+	// The shell and rail widths are CSS-driven by this class. Split forces it;
+	// graph restores the stored preference after any layout switch.
+	$effect(() => {
+		const effective = !isMobile && (layout === 'split' || collapsed);
+		document.documentElement.classList.toggle('rail-collapsed', effective);
+		document.documentElement.dataset.workspaceLayout = layout === 'split' ? 'split' : 'graph';
+	});
 
 	onMount(() => {
 		const sync = (event: StorageEvent) => {
 			if (event.key !== null && event.key !== RAIL_COLLAPSED_KEY) return;
-			const stored = readCollapsed();
-			if (stored === null || stored === collapsed) return;
-			applyCollapsed(stored, false);
-			if (stored) {
-				closeMenu(false);
-				searchOpen = false;
-			}
+			collapsed = readCollapsed();
 		};
 		window.addEventListener('storage', sync);
 		return () => window.removeEventListener('storage', sync);
@@ -160,14 +170,14 @@
 	}
 
 	let scopeValue = $derived(scope === 'open' ? 'Open issues' : 'All issues');
-	let viewValue = $derived(view === 'board' ? 'Board' : 'Dependencies');
+	let layoutValue = $derived(layout === 'split' ? 'Graph + board' : 'Graph');
 	let overviewStats = $derived(
-		view === 'board'
+		layout === 'split'
 			? [
-					{ label: 'Items', value: boardCounts?.items ?? '—' },
-					{ label: 'Views', value: boardCounts?.views ?? '—' },
-					{ label: 'Fields', value: boardCounts?.fields ?? '—' },
-					{ label: 'Groups', value: boardCounts?.groups ?? '—' }
+					{ label: 'Issues', value: counts?.issues ?? '—' },
+					{ label: 'Dependencies', value: counts?.edges ?? '—' },
+					{ label: 'Board items', value: boardCounts?.items ?? '—' },
+					{ label: 'Views', value: boardCounts?.views ?? '—' }
 				]
 			: [
 					{ label: 'Issues', value: counts?.issues ?? '—' },
@@ -271,8 +281,10 @@
 	}
 	let menuTitle = $derived.by(() => {
 		switch (shownMenu) {
-			case 'view':
-				return 'View';
+			case 'search':
+				return 'Search';
+			case 'layout':
+				return 'Layout';
 			case 'scope':
 				return 'Scope';
 			case 'milestone':
@@ -357,22 +369,8 @@
 		if (next) focusPanelStart();
 	}
 
-	/** `null` means storage is unavailable; callers leave the rail alone. */
-	function readCollapsed(): boolean | null {
-		try {
-			return localStorage.getItem(RAIL_COLLAPSED_KEY) === '1';
-		} catch {
-			return null;
-		}
-	}
-
-	/**
-	 * Apply a width without persisting it when `persist` is false: the search
-	 * peek should not overwrite a deliberately collapsed workspace.
-	 */
 	function applyCollapsed(value: boolean, persist = true): void {
 		collapsed = value;
-		document.documentElement.classList.toggle('rail-collapsed', value);
 		if (!persist) return;
 		try {
 			localStorage.setItem(RAIL_COLLAPSED_KEY, value ? '1' : '0');
@@ -387,13 +385,25 @@
 		applyCollapsed(!collapsed);
 	}
 
+	/** Open the floating search menu from the split view's icon rail. */
+	function openSearchMenu(trigger: HTMLElement): void {
+		if (menu !== 'search') searchQuery = '';
+		toggleMenu('search', trigger);
+	}
+
 	function expandForSearch(): void {
-		if (!collapsed) {
+		if (isMobile || !collapsed) {
 			searchInputEl?.focus({ preventScroll: true });
 			return;
 		}
 		applyCollapsed(false, false);
 		void tick().then(() => searchInputEl?.focus({ preventScroll: true }));
+	}
+
+	function handleMenuSearchKeydown(event: KeyboardEvent): void {
+		if (event.key !== 'Enter' || searchMatches.length === 0) return;
+		event.preventDefault();
+		chooseSearchIssue(searchMatches[0]);
 	}
 
 	function focusPanelStart(): void {
@@ -432,6 +442,7 @@
 
 	function closeMenu(restoreFocus = true): void {
 		const trigger = menuTrigger;
+		if (shownMenu === 'search') searchQuery = '';
 		menu = null;
 		menuTrigger = null;
 		if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
@@ -442,8 +453,8 @@
 		closeMenu();
 	}
 
-	function chooseView(value: 'graph' | 'board'): void {
-		onviewchange(value);
+	function chooseLayout(value: 'graph' | 'split'): void {
+		onlayoutchange(value);
 		closeMenu();
 	}
 
@@ -570,7 +581,8 @@
 		void tick().then(() => {
 			if (menu !== current || !menuEl) return;
 			positionMenu();
-			menuEl.focus({ preventScroll: true });
+			if (current === 'search') menuSearchInputEl?.focus({ preventScroll: true });
+			else menuEl.focus({ preventScroll: true });
 		});
 	});
 
@@ -578,8 +590,8 @@
 		const el = railEl;
 		if (!el || isMobile) return;
 
-		// The rail animates its width when collapsed; keep a popover that is
-		// opened mid-transition on the same 14px gutter.
+		// The rail width can change when the viewport crosses a breakpoint;
+		// keep a popover that is open across that change on the same gutter.
 		const observer = new ResizeObserver(() => positionMenu());
 		observer.observe(el);
 		return () => observer.disconnect();
@@ -661,10 +673,16 @@
 					<button
 						type="button"
 						class="rail-item rail-search-trigger"
+						class:is-open={menu === 'search'}
 						aria-label="Find an issue"
+						aria-haspopup={layout === 'split' ? 'dialog' : undefined}
+						aria-expanded={layout === 'split' ? menu === 'search' : undefined}
 						title={railHint ? 'Find an issue' : undefined}
 						tabindex={railCollapsed ? undefined : -1}
-						onclick={expandForSearch}
+						onclick={(event) => {
+							if (layout === 'split') openSearchMenu(event.currentTarget);
+							else expandForSearch();
+						}}
 					>
 						<span class="rail-icon"><Icon name="search" size={15} /></span>
 					</button>
@@ -729,127 +747,125 @@
 				</div>
 
 				<div class="rail-group">
-					<h2 class="rail-section">View</h2>
+					<h2 class="rail-section">Layout</h2>
 
 					<button
 						type="button"
 						class="rail-item"
-						class:is-open={menu === 'view'}
+						class:is-open={menu === 'layout'}
 						aria-haspopup="dialog"
-						aria-expanded={menu === 'view'}
-						aria-label={`View: ${viewValue}. Change view`}
-						title={railHint ? `View · ${viewValue}` : undefined}
-						onclick={(event) => toggleMenu('view', event.currentTarget)}
+						aria-expanded={menu === 'layout'}
+						aria-label={`Layout: ${layoutValue}. Change layout`}
+						title={railHint ? `Layout · ${layoutValue}` : undefined}
+						onclick={(event) => toggleMenu('layout', event.currentTarget)}
 					>
 						<span class="rail-icon">
-							<Icon name={view === 'board' ? 'board' : 'network'} />
+							<Icon name={layout === 'split' ? 'board' : 'network'} />
 						</span>
 						<span class="rail-label">Layout</span>
-						<span class="rail-value">{viewValue}</span>
+						<span class="rail-value">{layoutValue}</span>
 						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
 					</button>
 				</div>
 
-				{#if view === 'graph'}
-					<div class="rail-group">
-						<h2 class="rail-section">Filters</h2>
+				<div class="rail-group">
+					<h2 class="rail-section">Filters</h2>
 
-						<button
-							type="button"
-							class="rail-item"
-							class:is-open={menu === 'scope'}
-							aria-haspopup="dialog"
-							aria-expanded={menu === 'scope'}
-							aria-label={`Issues shown: ${scopeValue}. Change scope`}
-							title={railHint ? `Scope · ${scopeValue}` : undefined}
-							onclick={(event) => toggleMenu('scope', event.currentTarget)}
-						>
-							<span class="rail-icon">
-								<Icon name="circle-dot" />
-								<span class="rail-dot" class:is-on={scope === 'all'}></span>
-							</span>
-							<span class="rail-label">Scope</span>
-							<span class="rail-value">{scopeValue}</span>
-							<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
-						</button>
+					<button
+						type="button"
+						class="rail-item"
+						class:is-open={menu === 'scope'}
+						aria-haspopup="dialog"
+						aria-expanded={menu === 'scope'}
+						aria-label={`Issues shown: ${scopeValue}. Change scope`}
+						title={railHint ? `Scope · ${scopeValue}` : undefined}
+						onclick={(event) => toggleMenu('scope', event.currentTarget)}
+					>
+						<span class="rail-icon">
+							<Icon name="circle-dot" />
+							<span class="rail-dot" class:is-on={scope === 'all'}></span>
+						</span>
+						<span class="rail-label">Scope</span>
+						<span class="rail-value">{scopeValue}</span>
+						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
+					</button>
 
-						<button
-							type="button"
-							class="rail-item"
-							class:is-open={menu === 'milestone'}
-							aria-haspopup="dialog"
-							aria-expanded={menu === 'milestone'}
-							aria-label={`Milestone: ${milestoneValue}. Change milestone filter`}
-							title={railHint ? `Milestone · ${milestoneValue}` : undefined}
-							onclick={(event) => toggleMenu('milestone', event.currentTarget)}
-						>
-							<span class="rail-icon">
-								<Icon name="flag" />
-								<span class="rail-dot" class:is-on={milestones.length > 0}></span>
-							</span>
-							<span class="rail-label">Milestone</span>
-							<span class="rail-value">{milestoneValue}</span>
-							<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
-						</button>
+					<button
+						type="button"
+						class="rail-item"
+						class:is-open={menu === 'milestone'}
+						aria-haspopup="dialog"
+						aria-expanded={menu === 'milestone'}
+						aria-label={`Milestone: ${milestoneValue}. Change milestone filter`}
+						title={railHint ? `Milestone · ${milestoneValue}` : undefined}
+						onclick={(event) => toggleMenu('milestone', event.currentTarget)}
+					>
+						<span class="rail-icon">
+							<Icon name="flag" />
+							<span class="rail-dot" class:is-on={milestones.length > 0}></span>
+						</span>
+						<span class="rail-label">Milestone</span>
+						<span class="rail-value">{milestoneValue}</span>
+						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
+					</button>
 
-						<button
-							type="button"
-							class="rail-item"
-							class:is-open={menu === 'iteration'}
-							aria-haspopup="dialog"
-							aria-expanded={menu === 'iteration'}
-							aria-label={`Iteration: ${iterationValue}. Change iteration filter`}
-							title={railHint ? `Iteration · ${iterationValue}` : undefined}
-							onclick={(event) => toggleMenu('iteration', event.currentTarget)}
-						>
-							<span class="rail-icon">
-								<Icon name="iteration" />
-								<span class="rail-dot" class:is-on={iterations.length > 0}></span>
-							</span>
-							<span class="rail-label">Iteration</span>
-							<span class="rail-value">{iterationValue}</span>
-							<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
-						</button>
+					<button
+						type="button"
+						class="rail-item"
+						class:is-open={menu === 'iteration'}
+						aria-haspopup="dialog"
+						aria-expanded={menu === 'iteration'}
+						aria-label={`Iteration: ${iterationValue}. Change iteration filter`}
+						title={railHint ? `Iteration · ${iterationValue}` : undefined}
+						onclick={(event) => toggleMenu('iteration', event.currentTarget)}
+					>
+						<span class="rail-icon">
+							<Icon name="iteration" />
+							<span class="rail-dot" class:is-on={iterations.length > 0}></span>
+						</span>
+						<span class="rail-label">Iteration</span>
+						<span class="rail-value">{iterationValue}</span>
+						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
+					</button>
 
-						<button
-							type="button"
-							class="rail-item"
-							class:is-open={menu === 'assignee'}
-							aria-haspopup="dialog"
-							aria-expanded={menu === 'assignee'}
-							aria-label={`Assignee: ${assigneeValue}. Change assignee filter`}
-							title={railHint ? `Assignee · ${assigneeValue}` : undefined}
-							onclick={(event) => toggleMenu('assignee', event.currentTarget)}
-						>
-							<span class="rail-icon">
-								<Icon name="user" />
-								<span class="rail-dot" class:is-on={assignees.length > 0}></span>
-							</span>
-							<span class="rail-label">Assignee</span>
-							<span class="rail-value">{assigneeValue}</span>
-							<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
-						</button>
+					<button
+						type="button"
+						class="rail-item"
+						class:is-open={menu === 'assignee'}
+						aria-haspopup="dialog"
+						aria-expanded={menu === 'assignee'}
+						aria-label={`Assignee: ${assigneeValue}. Change assignee filter`}
+						title={railHint ? `Assignee · ${assigneeValue}` : undefined}
+						onclick={(event) => toggleMenu('assignee', event.currentTarget)}
+					>
+						<span class="rail-icon">
+							<Icon name="user" />
+							<span class="rail-dot" class:is-on={assignees.length > 0}></span>
+						</span>
+						<span class="rail-label">Assignee</span>
+						<span class="rail-value">{assigneeValue}</span>
+						<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
+					</button>
 
-						<button
-							type="button"
-							class="rail-item"
-							aria-pressed={hasOpenPR}
-							aria-label={`Only issues with open pull requests: ${hasOpenPR ? 'on' : 'off'}`}
-							title={railHint ? `Pull requests · ${hasOpenPR ? 'Only open' : 'Any'}` : undefined}
-							onclick={() => onhasprchange(!hasOpenPR)}
-						>
-							<span class="rail-icon">
-								<Icon name="git-pull-request" />
-								<span class="rail-dot" class:is-on={hasOpenPR}></span>
-							</span>
-							<span class="rail-label">Pull requests</span>
-							<span class="rail-value">{hasOpenPR ? 'Only open' : 'Any'}</span>
-							<span class="rail-switch" class:is-on={hasOpenPR} aria-hidden="true">
-								<span></span>
-							</span>
-						</button>
-					</div>
-				{/if}
+					<button
+						type="button"
+						class="rail-item"
+						aria-pressed={hasOpenPR}
+						aria-label={`Only issues with open pull requests: ${hasOpenPR ? 'on' : 'off'}`}
+						title={railHint ? `Pull requests · ${hasOpenPR ? 'Only open' : 'Any'}` : undefined}
+						onclick={() => onhasprchange(!hasOpenPR)}
+					>
+						<span class="rail-icon">
+							<Icon name="git-pull-request" />
+							<span class="rail-dot" class:is-on={hasOpenPR}></span>
+						</span>
+						<span class="rail-label">Pull requests</span>
+						<span class="rail-value">{hasOpenPR ? 'Only open' : 'Any'}</span>
+						<span class="rail-switch" class:is-on={hasOpenPR} aria-hidden="true">
+							<span></span>
+						</span>
+					</button>
+				</div>
 
 				<div class="rail-actions">
 					<button
@@ -946,20 +962,22 @@
 			<span class="rail-trailing"><Icon name="chevron-right" size={13} /></span>
 		</button>
 
-		<button
-			type="button"
-			class="rail-item rail-collapse"
-			aria-controls="board-controls-panel"
-			aria-expanded={!railCollapsed}
-			aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-			title={railHint ? 'Expand sidebar' : undefined}
-			onclick={toggleCollapsed}
-		>
-			<span class="rail-icon">
-				<Icon name={railCollapsed ? 'chevrons-right' : 'chevrons-left'} size={15} />
-			</span>
-			<span class="rail-label">Collapse sidebar</span>
-		</button>
+		{#if layout === 'graph'}
+			<button
+				type="button"
+				class="rail-item rail-collapse"
+				aria-controls="board-controls-panel"
+				aria-expanded={!railCollapsed}
+				aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+				title={railHint ? 'Expand sidebar' : undefined}
+				onclick={toggleCollapsed}
+			>
+				<span class="rail-icon">
+					<Icon name={railCollapsed ? 'chevrons-right' : 'chevrons-left'} size={15} />
+				</span>
+				<span class="rail-label">Collapse sidebar</span>
+			</button>
+		{/if}
 
 		<button
 			type="button"
@@ -999,32 +1017,86 @@
 {/if}
 
 {#snippet menuOptions()}
-	{#if shownMenu === 'view'}
-		<div class="menu-list" role="radiogroup" aria-label="View options">
+	{#if shownMenu === 'search'}
+		<div class="menu-body search-menu">
+			<div class="menu-search-field">
+				<Icon name="search" size={14} />
+				<input
+					bind:this={menuSearchInputEl}
+					type="search"
+					class="menu-search-input"
+					placeholder="Find an issue by number or title…"
+					aria-label="Find an issue by number or title"
+					autocomplete="off"
+					autocapitalize="none"
+					autocorrect="off"
+					spellcheck="false"
+					bind:value={searchQuery}
+					onkeydown={handleMenuSearchKeydown}
+				/>
+				{#if searchQuery}
+					<button
+						type="button"
+						class="menu-search-clear"
+						aria-label="Clear search"
+						onclick={() => {
+							searchQuery = '';
+							menuSearchInputEl?.focus({ preventScroll: true });
+						}}
+					>
+						<Icon name="x" size={12} />
+					</button>
+				{/if}
+			</div>
+			{#if searchQuery.trim() === ''}
+				<p class="menu-note">Type a number or part of a title.</p>
+			{:else if searchMatches.length === 0}
+				<p class="menu-note">No matching issues in this view.</p>
+			{:else}
+				<div class="menu-search-results" aria-live="polite">
+					{#each searchMatches as issue (issue.number)}
+						<button
+							type="button"
+							class="menu-search-result"
+							title={issue.title}
+							onclick={() => chooseSearchIssue(issue)}
+						>
+							<span class="menu-search-number">#{issue.number}</span>
+							<span class="menu-search-title">{issue.title}</span>
+							{#if issue.state === 'closed'}
+								<span class="menu-search-state">closed</span>
+							{/if}
+						</button>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	{:else if shownMenu === 'layout'}
+		<div class="menu-list" role="radiogroup" aria-label="Layout options">
 			<label class="menu-option">
 				<input
 					type="radio"
 					class="menu-check menu-check-radio"
-					name="board-view"
-					checked={view === 'graph'}
-					onchange={() => chooseView('graph')}
+					name="board-layout"
+					checked={layout === 'graph'}
+					onchange={() => chooseLayout('graph')}
 				/>
 				<span class="option-copy">
-					<span class="option-label">Dependencies</span>
-					<span class="option-hint">Blocking graph with linked pull requests</span>
+					<span class="option-label">Graph</span>
+					<span class="option-hint">Dependencies, chains and linked pull requests</span>
 				</span>
 			</label>
 			<label class="menu-option">
 				<input
 					type="radio"
 					class="menu-check menu-check-radio"
-					name="board-view"
-					checked={view === 'board'}
-					onchange={() => chooseView('board')}
+					name="board-layout"
+					checked={layout === 'split'}
+					onchange={() => chooseLayout('split')}
 				/>
 				<span class="option-copy">
-					<span class="option-label">Board</span>
-					<span class="option-hint">GitHub Projects board with draggable cards</span>
+					<span class="option-label">Graph + board</span>
+					<span class="option-hint">The same issue, in its project view</span>
 				</span>
 			</label>
 		</div>
@@ -2238,6 +2310,138 @@
 		padding: 12px;
 	}
 
+	/* Search from the icon rail: a floating command field instead of widening
+	   the rail back into a labeled column. */
+	.search-menu {
+		padding: 10px;
+	}
+
+	.menu-search-field {
+		display: flex;
+		height: 36px;
+		align-items: center;
+		gap: 7px;
+		padding: 0 9px;
+		border: 1px solid var(--color-warm);
+		border-radius: 8px;
+		background: var(--color-paper);
+		color: var(--color-quiet);
+		transition:
+			border-color 140ms ease,
+			box-shadow 140ms ease;
+	}
+
+	.menu-search-field:focus-within {
+		border-color: color-mix(in oklab, var(--color-brand) 52%, var(--color-warm));
+		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-brand) 12%, transparent);
+	}
+
+	.menu-search-input {
+		min-width: 0;
+		flex: 1;
+		border: 0;
+		outline: none;
+		background: transparent;
+		color: var(--color-ink);
+		font-family: var(--font-sans);
+		font-size: 12.5px;
+		-webkit-appearance: none;
+		appearance: none;
+	}
+
+	.menu-search-input::-webkit-search-cancel-button {
+		display: none;
+	}
+
+	.menu-search-input::placeholder {
+		color: var(--color-quiet);
+	}
+
+	.menu-search-clear {
+		display: grid;
+		width: 20px;
+		height: 20px;
+		flex: none;
+		place-items: center;
+		border: 0;
+		border-radius: 4px;
+		background: transparent;
+		color: var(--color-quiet);
+		cursor: pointer;
+		transition:
+			background-color 120ms ease,
+			color 120ms ease;
+	}
+
+	.menu-search-results {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		margin-top: 6px;
+	}
+
+	.menu-search-result {
+		display: flex;
+		width: 100%;
+		min-height: 32px;
+		align-items: baseline;
+		gap: 8px;
+		padding: 6px 7px;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--color-muted);
+		font-family: var(--font-sans);
+		font-size: 12px;
+		text-align: left;
+		cursor: pointer;
+		transition: background-color 110ms ease;
+	}
+
+	.menu-search-result:active {
+		transform: none;
+		background: color-mix(in oklab, var(--color-chip) 82%, transparent);
+	}
+
+	.menu-search-result:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: -2px;
+	}
+
+	.menu-search-number {
+		flex: none;
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.menu-search-title {
+		min-width: 0;
+		flex: 1;
+		overflow: hidden;
+		color: var(--color-ink);
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.menu-search-state {
+		flex: none;
+		color: var(--color-quiet);
+		font-size: 9.5px;
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.menu-search-clear:hover {
+			background: var(--color-chip);
+			color: var(--color-ink);
+		}
+
+		.menu-search-result:hover {
+			background: var(--color-chip);
+		}
+	}
+
 	/* Compact screens reuse the Drawer shell; the body is already padded and
 	   scrollable, so the popover list drops its own frame and scrolling. */
 	.sheet-head {
@@ -2929,11 +3133,20 @@
 
 	/* ------------------------------------------------------------------ */
 	/* Collapsed workspace rail                                            */
-	/* A 64px icon strip. Every control keeps its hit target and menu;     */
-	/* only the copy goes away, so the task never changes.                 */
+	/* A 64px icon strip, or 56px in the split view. Every control keeps   */
+	/* its hit target and menu; only the copy goes away.                   */
 	/* ------------------------------------------------------------------ */
 
 	@media (min-width: 768px) and (min-height: 541px) {
+		:global(html.rail-collapsed[data-workspace-layout='split']) .rail {
+			border-right-color: transparent;
+		}
+
+		:global(html.rail-collapsed[data-workspace-layout='split']) .rail-main {
+			padding-right: 6px;
+			padding-left: 6px;
+		}
+
 		:global(html.rail-collapsed) .rail-head {
 			padding-bottom: 6px;
 		}

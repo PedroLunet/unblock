@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { onDestroy, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
 	import { MediaQuery, SvelteURLSearchParams } from 'svelte/reactivity';
-	import { fade } from 'svelte/transition';
+	import { fade, fly } from 'svelte/transition';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -91,25 +91,50 @@
 		kind: GithubErrorKind | null;
 	}
 
-	type BoardView = 'graph' | 'board';
+	/**
+	 * The graph is the workspace. The project board is an optional companion
+	 * pane, never a destination of its own: the same issue stays in focus on
+	 * both sides so the dependency and the project context read together.
+	 */
+	type WorkspaceLayout = 'graph' | 'split';
+
+	const SPLIT_KEY = 'unblock:workspace-split:v1';
+	const DEFAULT_SPLIT = 0.54;
+	const MIN_GRAPH_PX = { split: 380, stacked: 240 };
+	const MIN_BOARD_PX = { split: 360, stacked: 260 };
+
+	function readSplitRatio(): number {
+		try {
+			if (typeof localStorage === 'undefined') return DEFAULT_SPLIT;
+			const value = Number(localStorage.getItem(SPLIT_KEY));
+			return Number.isFinite(value) && value >= 0.25 && value <= 0.75 ? value : DEFAULT_SPLIT;
+		} catch {
+			return DEFAULT_SPLIT;
+		}
+	}
 
 	let { params }: { params: PageParams } = $props();
 
 	let owner = $derived(params.owner);
 	let repo = $derived(params.repo);
 	const initialScope: FetchScope = page.url.searchParams.get('scope') === 'all' ? 'all' : 'open';
-	const initialView: BoardView = page.url.searchParams.get('view') === 'board' ? 'board' : 'graph';
+	const requestedLayout = page.url.searchParams.get('view');
+	const initialLayout: WorkspaceLayout =
+		requestedLayout === 'split' || requestedLayout === 'board' ? 'split' : 'graph';
 	const requestedProjectNumber = Number(page.url.searchParams.get('project')) || null;
 	const requestedViewNumber = Number(page.url.searchParams.get('pview')) || null;
 	let pendingRequestedProject: number | null = requestedProjectNumber;
 	let pendingRequestedView: number | null = requestedViewNumber;
 	const storedProject = readProjectSelection(page.params.owner ?? '', page.params.repo ?? '');
 
-	let view = $state<BoardView>(initialView);
+	let layout = $state<WorkspaceLayout>(initialLayout);
 	let scope = $state<FetchScope>(initialScope);
-	// Layout switches crossfade on the canvas instead of swapping document-like
-	// pages; the rail and the surface underneath never move.
+	// Layout switches keep the graph mounted instead of swapping documents; only
+	// the companion board pane enters and leaves.
 	const viewMotion = new MediaQuery('(prefers-reduced-motion: reduce)', false);
+	// Must match the CSS split breakpoint: in a stacked split the desktop drawer
+	// still covers the graph's right edge.
+	const stackedSplit = new MediaQuery('(max-width: 900px)', false);
 	let data = $state<RepoData | null>(null);
 	let loading = $state(true);
 	let refreshing = $state(false);
@@ -157,20 +182,23 @@
 		data ? filterOptions(data) : { milestones: [], assignees: [], iterations: [] }
 	);
 	let issueIndex = $derived.by(() => {
-		if (view === 'board' && projectBoard) {
-			return projectBoard.items.flatMap((item) =>
-				item.issue
-					? [{ number: item.issue.number, title: item.issue.title, state: item.issue.state }]
-					: []
-			);
+		const map: Record<number, { number: number; title: string; state: 'open' | 'closed' }> = {};
+		for (const issue of data?.issues ?? []) {
+			map[issue.number] = { number: issue.number, title: issue.title, state: issue.state };
 		}
-		return data
-			? data.issues.map((issue) => ({
-					number: issue.number,
-					title: issue.title,
-					state: issue.state
-				}))
-			: [];
+		// The board can hold closed items outside the open-scope graph; search
+		// covers both panes so a project-only issue is still reachable.
+		if (layout === 'split') {
+			for (const item of projectBoard?.items ?? []) {
+				if (!item.issue || map[item.issue.number]) continue;
+				map[item.issue.number] = {
+					number: item.issue.number,
+					title: item.issue.title,
+					state: item.issue.state
+				};
+			}
+		}
+		return Object.values(map);
 	});
 	let boardAccess = $derived(session.user !== null && canReadProjects(session.user.scopes));
 	let canWriteBoard = $derived(session.user !== null && canWriteProjects(session.user.scopes));
@@ -283,12 +311,9 @@
 	});
 	let boardCounts = $derived.by(() => {
 		if (!projectBoard) return null;
-		const field = groupFieldForView(projectBoard.fields, projectBoard.activeView);
 		return {
 			items: projectBoard.items.length,
-			views: projectBoard.views.length,
-			fields: projectBoard.fieldDefinitions.length,
-			groups: field ? field.options.length + 1 : 0
+			views: projectBoard.views.length
 		};
 	});
 	let drawerProject = $derived.by((): ProjectItemContext | null => {
@@ -337,6 +362,52 @@
 	let filtersActive = $derived(
 		milestones.length > 0 || iterations.length > 0 || assignees.length > 0 || hasOpenPR
 	);
+	let splitBoardLoading = $derived(layout === 'split' && (projectsLoading || boardLoading));
+	let navLoading = $derived(loading || splitBoardLoading);
+	let navRefreshing = $derived(refreshing || (layout === 'split' && boardRefreshing));
+	let navProgress = $derived.by(() => {
+		if (loading) return progress;
+		if (layout === 'split' && (projectsLoading || boardLoading)) {
+			return boardProgress || 'Loading project board…';
+		}
+		if (refreshing) return progress;
+		if (layout === 'split' && boardRefreshing) return boardProgress || progress;
+		return progress;
+	});
+	// The rail reports the oldest source on screen: refreshing should not claim
+	// fresh data while one of the two panes is still from an earlier fetch.
+	let navUpdatedAt = $derived.by(() => {
+		const times = [
+			data?.meta.fetchedAt ?? null,
+			layout === 'split' ? (projectBoard?.fetchedAt ?? null) : null
+		].filter((value): value is string => value !== null);
+		if (times.length === 0) return null;
+		return times.reduce((oldest, value) =>
+			new Date(value).getTime() < new Date(oldest).getTime() ? value : oldest
+		);
+	});
+	// The drawer sits over the board in a side-by-side split, but over the graph
+	// when the split stacks. Leave the card clear of it in the latter case.
+	let graphFocusInsetRight = $derived(layout === 'split' && !stackedSplit.current ? 0 : 220);
+	let split = $state(readSplitRatio());
+	let workspaceEl = $state<HTMLElement | null>(null);
+	let resizing = $state(false);
+	let dragPointerId: number | null = null;
+	let dragMetrics: { start: number; available: number; vertical: boolean } | null = null;
+	let splitHandleEl: HTMLElement | null = null;
+	let splitFrame: number | null = null;
+	let liveSplit = DEFAULT_SPLIT;
+	let lastPointerX = 0;
+	let lastPointerY = 0;
+	let lastAnnouncedSplit = -1;
+
+	// The committed ratio lives on the workspace itself; during a drag the grid
+	// track is written directly, so Svelte never re-renders per pointer move.
+	$effect(() => {
+		const el = workspaceEl;
+		if (!el) return;
+		el.style.setProperty('--split', String(split));
+	});
 
 	let requestId = 0;
 	let rebuildId = 0;
@@ -344,10 +415,8 @@
 	let alive = true;
 
 	// Checkbox lists can change several times in a row. Coalesce them so ELK
-	// lays the board out once after the last toggle instead of once per click.
+	// lays the graph out once after the last toggle instead of once per click.
 	function scheduleRebuild(): void {
-		// Board columns re-filter reactively; ELK is only for the dependency view.
-		if (view === 'board') return;
 		if (filterTimer !== null) clearTimeout(filterTimer);
 		filterTimer = setTimeout(() => {
 			filterTimer = null;
@@ -366,6 +435,214 @@
 		alive = false;
 		cancelScheduledRebuild();
 		cancelBoardWarmup();
+		if (splitFrame !== null) cancelAnimationFrame(splitFrame);
+	});
+
+	/* --- split pane: the black gutter is the resize control --- */
+
+	function splitMetrics(): { start: number; available: number; vertical: boolean } | null {
+		const el = workspaceEl;
+		if (!el) return null;
+		const rect = el.getBoundingClientRect();
+		const style = getComputedStyle(el);
+		const vertical = stackedSplit.current;
+		const handle = el.querySelector<HTMLElement>('.split-handle');
+		const handleRect = handle?.getBoundingClientRect();
+		const gap = handleRect ? (vertical ? handleRect.height : handleRect.width) : 18;
+		const paddingStart = parseFloat(vertical ? style.paddingTop : style.paddingLeft) || 0;
+		const paddingEnd = parseFloat(vertical ? style.paddingBottom : style.paddingRight) || 0;
+		const total = (vertical ? rect.height : rect.width) - paddingStart - paddingEnd;
+		return {
+			start: (vertical ? rect.top : rect.left) + paddingStart + gap / 2,
+			available: Math.max(1, total - gap),
+			vertical
+		};
+	}
+
+	function clampRatio(
+		value: number,
+		metrics: { start: number; available: number; vertical: boolean } | null = splitMetrics()
+	): number {
+		if (!metrics) return Math.min(0.75, Math.max(0.25, value));
+		const graphMin = metrics.vertical ? MIN_GRAPH_PX.stacked : MIN_GRAPH_PX.split;
+		const boardMin = metrics.vertical ? MIN_BOARD_PX.stacked : MIN_BOARD_PX.split;
+		const min = Math.min(0.5, graphMin / metrics.available);
+		const max = Math.max(0.5, 1 - boardMin / metrics.available);
+		return Math.min(max, Math.max(min, value));
+	}
+
+	function splitRatioFromPoint(
+		x: number,
+		y: number,
+		metrics: { start: number; available: number; vertical: boolean }
+	): number {
+		const pointer = metrics.vertical ? y : x;
+		return clampRatio((pointer - metrics.start) / metrics.available, metrics);
+	}
+
+	/**
+	 * During a pointer drag the ratio bypasses Svelte entirely: one inline grid
+	 * track per animation frame keeps the panes glued to the cursor. The
+	 * committed `split` state is only written on release.
+	 */
+	function setLiveSplit(ratio: number, force = false): void {
+		if (!force && Math.abs(ratio - liveSplit) < 0.0001) return;
+		liveSplit = ratio;
+		const el = workspaceEl;
+		const metrics = dragMetrics;
+		if (el && metrics) {
+			const track = Math.max(0, metrics.available * ratio);
+			if (metrics.vertical) {
+				el.style.gridTemplateRows = `minmax(0, ${track}px) var(--split-gap) minmax(0, 1fr)`;
+			} else {
+				el.style.gridTemplateColumns = `minmax(0, ${track}px) var(--split-gap) minmax(0, 1fr)`;
+			}
+		}
+		const percent = Math.round(ratio * 100);
+		if (percent === lastAnnouncedSplit || !splitHandleEl) return;
+		lastAnnouncedSplit = percent;
+		splitHandleEl.setAttribute('aria-valuenow', String(percent));
+		splitHandleEl.setAttribute('aria-valuetext', `${percent}% graph, ${100 - percent}% board`);
+	}
+
+	function queueLiveSplit(): void {
+		if (splitFrame !== null) return;
+		splitFrame = requestAnimationFrame(() => {
+			splitFrame = null;
+			if (!resizing || !dragMetrics) return;
+			setLiveSplit(splitRatioFromPoint(lastPointerX, lastPointerY, dragMetrics));
+		});
+	}
+
+	function startSplitDrag(event: PointerEvent): void {
+		if (resizing) return;
+		if (event.pointerType === 'mouse' && event.button !== 0) return;
+		const metrics = splitMetrics();
+		if (!metrics) return;
+		event.preventDefault();
+		const handle = event.currentTarget as HTMLElement;
+		handle.setPointerCapture(event.pointerId);
+		splitHandleEl = handle;
+		dragPointerId = event.pointerId;
+		dragMetrics = metrics;
+		liveSplit = split;
+		lastAnnouncedSplit = -1;
+		lastPointerX = event.clientX;
+		lastPointerY = event.clientY;
+		resizing = true;
+		setLiveSplit(splitRatioFromPoint(lastPointerX, lastPointerY, metrics), true);
+	}
+
+	function moveSplitDrag(event: PointerEvent): void {
+		if (!resizing || event.pointerId !== dragPointerId || !dragMetrics) return;
+		event.preventDefault();
+		lastPointerX = event.clientX;
+		lastPointerY = event.clientY;
+		queueLiveSplit();
+	}
+
+	function finishSplitDrag(point?: { x: number; y: number }): void {
+		if (!resizing) return;
+		if (point) {
+			lastPointerX = point.x;
+			lastPointerY = point.y;
+		}
+		if (splitFrame !== null) {
+			cancelAnimationFrame(splitFrame);
+			splitFrame = null;
+		}
+		if (dragMetrics) {
+			setLiveSplit(splitRatioFromPoint(lastPointerX, lastPointerY, dragMetrics), true);
+		}
+		const finalSplit = liveSplit;
+		const handle = splitHandleEl;
+		const pointerId = dragPointerId;
+		resizing = false;
+		dragPointerId = null;
+		dragMetrics = null;
+		splitHandleEl = null;
+		split = finalSplit;
+		persistSplit();
+		if (workspaceEl) {
+			workspaceEl.style.setProperty('--split', String(finalSplit));
+			workspaceEl.style.removeProperty('grid-template-columns');
+			workspaceEl.style.removeProperty('grid-template-rows');
+		}
+		if (handle && pointerId !== null && handle.hasPointerCapture(pointerId)) {
+			try {
+				handle.releasePointerCapture(pointerId);
+			} catch {
+				// The browser may have released it already.
+			}
+		}
+	}
+
+	/** A release outside the captured gutter still ends the drag. */
+	function handleWindowPointerUp(event: PointerEvent): void {
+		if (!resizing || (dragPointerId !== null && event.pointerId !== dragPointerId)) return;
+		finishSplitDrag({ x: event.clientX, y: event.clientY });
+	}
+
+	function endSplitDrag(event: PointerEvent): void {
+		if (!resizing || (dragPointerId !== null && event.pointerId !== dragPointerId)) return;
+		finishSplitDrag({ x: event.clientX, y: event.clientY });
+	}
+
+	function cancelSplitDrag(): void {
+		finishSplitDrag();
+	}
+
+	function persistSplit(): void {
+		try {
+			localStorage.setItem(SPLIT_KEY, split.toFixed(4));
+		} catch {
+			// A blocked storage API should not block resizing.
+		}
+	}
+
+	function handleSplitKeydown(event: KeyboardEvent): void {
+		const metrics = splitMetrics();
+		if (!metrics) return;
+		const step = event.shiftKey ? 0.08 : 0.02;
+		let next = split;
+		if (
+			(!metrics.vertical && event.key === 'ArrowLeft') ||
+			(metrics.vertical && event.key === 'ArrowUp')
+		) {
+			next -= step;
+		} else if (
+			(!metrics.vertical && event.key === 'ArrowRight') ||
+			(metrics.vertical && event.key === 'ArrowDown')
+		) {
+			next += step;
+		} else if (event.key === 'Home') {
+			next = 0.25;
+		} else if (event.key === 'End') {
+			next = 0.75;
+		} else {
+			return;
+		}
+		event.preventDefault();
+		split = clampRatio(next, metrics);
+		persistSplit();
+	}
+
+	function resetSplit(): void {
+		split = clampRatio(DEFAULT_SPLIT);
+		persistSplit();
+	}
+
+	onMount(() => {
+		const el = workspaceEl;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		split = clampRatio(split);
+		const observer = new ResizeObserver(() => {
+			if (resizing) return;
+			const next = clampRatio(split);
+			if (Math.abs(next - split) > 0.001) split = next;
+		});
+		observer.observe(el);
+		return () => observer.disconnect();
 	});
 
 	function cancelBoardWarmup(): void {
@@ -400,7 +677,7 @@
 		const run = (): void => {
 			warmupHandle = null;
 			warmupIsIdle = false;
-			if (!alive || view === 'board' || session.user?.login !== login) return;
+			if (!alive || layout !== 'graph' || session.user?.login !== login) return;
 			// Only warm repositories where this browser has already opened a
 			// board; first-time graph visitors should not pay for a full board
 			// they may never look at.
@@ -432,16 +709,15 @@
 
 	$effect(() => {
 		const login = session.user?.login ?? null;
-		if (view !== 'board' || !login || !boardAccess) return;
+		if (layout !== 'split' || !login || !boardAccess) return;
 		untrack(() => void ensureProjects());
 	});
 
-	// While the dependency graph is on screen, quietly prepare the project
-	// board. The first Layout → Board switch then paints from cache instead of
-	// starting with three network round trips.
+	// While the graph is alone, quietly prepare the project board. Opening the
+	// split then paints from cache instead of starting with three round trips.
 	$effect(() => {
 		const login = session.user?.login ?? null;
-		if (view !== 'graph' || !login || !boardAccess || !shouldPrefetchBoard()) return;
+		if (layout !== 'graph' || !login || !boardAccess || !shouldPrefetchBoard()) return;
 		untrack(() => scheduleBoardWarmup(login));
 	});
 
@@ -460,8 +736,8 @@
 		params.delete('auth');
 		params.delete('reason');
 		params.set('scope', scope);
-		if (view === 'board') {
-			params.set('view', 'board');
+		if (layout === 'split') {
+			params.set('view', 'split');
 			if (projects.length > 0) {
 				const project = projects.find((entry) => entry.id === selectedProjectId);
 				if (project) params.set('project', String(project.number));
@@ -485,14 +761,12 @@
 		if (next !== current) void goto(next, { state: page.state, shallow: true, replace: true });
 	}
 
-	function changeView(next: BoardView): void {
-		if (next === view) return;
-		view = next;
+	function changeLayout(next: WorkspaceLayout): void {
+		if (next === layout) return;
+		layout = next;
 		updateUrlState();
-		if (next === 'graph') {
-			void rebuild();
-			return;
-		}
+		if (next === 'graph') return;
+		void tick().then(() => (split = clampRatio(split)));
 		// If the graph-view warm-up is already fetching the board, let it land
 		// instead of starting a duplicate request.
 		if (selectedProjectId && projectBoard?.id !== selectedProjectId && loadingBoardKey === null) {
@@ -557,8 +831,8 @@
 			projectsFor = null;
 			if (prefetch) {
 				// A failed warm-up must not put an error card over the graph. If
-				// the user has already switched to the board, retry visibly.
-				if (view === 'board') void ensureProjects();
+				// the user has already opened the split, retry visibly.
+				if (layout === 'split') void ensureProjects();
 				return;
 			}
 			boardError = boardErrorMessage(err, 'Could not load the repository projects.');
@@ -614,7 +888,7 @@
 		boardLoading = !showingSavedCopy;
 		boardRefreshing = refresh;
 		boardRevalidating = false;
-		if (!prefetch || view === 'board') boardError = null;
+		if (!prefetch || layout === 'split') boardError = null;
 		boardProgress = refresh ? 'Refreshing project view…' : 'Loading project view…';
 		try {
 			const board = await loadProjectBoard(projectId, owner, repo, {
@@ -656,7 +930,7 @@
 				boardRevalidating = false;
 				return;
 			}
-			if (prefetch && view !== 'board') {
+			if (prefetch && layout !== 'split') {
 				console.warn('Could not prepare the project board.', err);
 				return;
 			}
@@ -883,7 +1157,7 @@
 			writeProjectBoardCache(projectBoard);
 		}
 		addCreatedIssue(created.issue);
-		handleIssueClick(created.issue.number);
+		focusIssueEverywhere(created.issue.number);
 	}
 
 	async function addExistingToBoard(issueNumber: number, optionId: string | null): Promise<void> {
@@ -1012,14 +1286,8 @@
 			data = result;
 			recents.record(owner, repo, result.scope);
 			remember(result, auth);
-			if (view === 'graph') {
-				await rebuild();
-			} else {
-				nodes = [];
-				edges = [];
-				counts = null;
-				syncDrawerIssue(result);
-			}
+			await rebuild();
+			syncDrawerIssue(result);
 		} catch (err) {
 			if (id !== requestId) return;
 			handleError(err, 'load');
@@ -1079,9 +1347,8 @@
 			data = result;
 			remember(result, auth);
 			syncDrawerIssue(result);
-			if (view === 'graph') {
-				if (!diff || diff.hasChanges) await rebuild();
-			} else if (selectedProjectId) {
+			if (!diff || diff.hasChanges) await rebuild();
+			if (layout === 'split' && selectedProjectId) {
 				void loadSelectedProject(selectedProjectId, true);
 			}
 			// Sign-out or a scope change may have landed during the ELK rebuild.
@@ -1132,7 +1399,7 @@
 		const base = findIssueIn(source, selectedNumber);
 		const projectItem = projectBoard?.items.find((entry) => entry.issue?.number === selectedNumber);
 		if (!base && !projectItem?.issue) {
-			closeDrawer();
+			clearFocus();
 			return;
 		}
 		drawerIssue =
@@ -1149,14 +1416,24 @@
 		drawerOpen = true;
 	}
 
-	function selectFromSearch(issueNumber: number): void {
+	/** Open an issue and put the same card in focus on both panes. */
+	function focusIssueEverywhere(issueNumber: number): void {
 		handleIssueClick(issueNumber);
 		canvas?.focusIssue(issueNumber);
 	}
 
 	function closeDrawer(): void {
 		drawerOpen = false;
+	}
+
+	/**
+	 * Closing details is not the same as losing the place. The issue stays in
+	 * focus on both panes until another issue is chosen or the canvas is cleared.
+	 */
+	function clearFocus(): void {
+		closeDrawer();
 		selectedNumber = null;
+		drawerIssue = null;
 	}
 
 	/**
@@ -1215,10 +1492,8 @@
 			// belongs to; cached boards are cheap to refetch, stale cards are not.
 			clearProjectBoardCache();
 
-			if (view === 'graph') {
-				if (needsLayout) void rebuild();
-				else refreshIssueNode(merged);
-			}
+			if (needsLayout) void rebuild();
+			else refreshIssueNode(merged);
 		} else if (boardItem?.issue) {
 			updatedIssue = { ...boardItem.issue, ...update };
 		}
@@ -1324,6 +1599,8 @@
 	/>
 </svelte:head>
 
+<svelte:window onpointerup={handleWindowPointerUp} onpointercancel={handleWindowPointerUp} />
+
 {#snippet authFailureNotice()}
 	<div class="board-auth-notice" role="alert">
 		<div class="board-auth-notice-copy">
@@ -1347,14 +1624,14 @@
 
 <a class="skip-link" href="#board-canvas">Skip to the board</a>
 
-<div class="board-shell">
+<div class="board-shell" class:is-split={layout === 'split'} class:is-resizing={resizing}>
 	<h1 class="sr-only">{owner}/{repo} issue and project board</h1>
 
 	<BoardNav
 		{owner}
 		{repo}
-		{view}
-		onviewchange={changeView}
+		{layout}
+		onlayoutchange={changeLayout}
 		{scope}
 		onscopechange={changeScope}
 		{milestones}
@@ -1368,149 +1645,179 @@
 		{options}
 		{projectIterations}
 		{counts}
-		boardCounts={view === 'board' ? boardCounts : null}
+		boardCounts={layout === 'split' ? boardCounts : null}
 		{issueIndex}
-		onissueselect={selectFromSearch}
+		onissueselect={focusIssueEverywhere}
 		warnings={data?.meta.warnings ?? []}
-		loading={view === 'board' ? projectsLoading || boardLoading : loading}
-		refreshing={view === 'board' ? boardRefreshing : refreshing}
-		progress={view === 'board' ? boardProgress : progress}
-		updatedAt={view === 'board'
-			? (projectBoard?.fetchedAt ?? null)
-			: (data?.meta.fetchedAt ?? null)}
+		loading={navLoading}
+		refreshing={navRefreshing}
+		progress={navProgress}
+		updatedAt={navUpdatedAt}
 		{authNext}
-		onrefresh={view === 'board' ? refreshBoard : () => void refresh()}
+		onrefresh={() => void refresh()}
 		onsignout={handleSignOut}
 	/>
 
-	<main id="board-canvas" class="relative h-full" tabindex="-1" aria-label="Issue board">
-		{#if view === 'graph'}
-			<div
-				class="view-layer"
-				in:fade={{ duration: viewMotion.current ? 0 : 180, easing: cubicOut }}
-				out:fade={{ duration: viewMotion.current ? 0 : 110, easing: cubicOut }}
-			>
-				{#key layoutRevision}
-					<SvelteFlowProvider>
-						<BoardCanvas
-							bind:this={canvas}
-							bind:nodes
-							bind:edges
-							highlightNodeId={selectedNumber}
-							onissueclick={handleIssueClick}
-							onpaneclick={closeDrawer}
-						/>
-					</SvelteFlowProvider>
-				{/key}
-
-				{#if loading}
-					<LoadingState
-						title="Loading repository"
-						step={progress || 'Fetching issues from GitHub…'}
+	<main
+		id="board-canvas"
+		bind:this={workspaceEl}
+		class="workspace"
+		class:is-split={layout === 'split'}
+		class:is-resizing={resizing}
+		tabindex="-1"
+		aria-label="Issue workspace"
+	>
+		<section class="pane graph-pane" aria-label="Dependency graph">
+			{#key layoutRevision}
+				<SvelteFlowProvider>
+					<BoardCanvas
+						bind:this={canvas}
+						bind:nodes
+						bind:edges
+						highlightNodeId={selectedNumber}
+						focusInsetRight={graphFocusInsetRight}
+						isResizing={resizing}
+						onissueclick={handleIssueClick}
+						onpaneclick={clearFocus}
 					/>
-				{/if}
+				</SvelteFlowProvider>
+			{/key}
 
-				{#if error || authFailed}
-					<div class="board-alert-stack">
-						{#if error}
-							<div class="board-error" role="alert">
-								<p class="board-error-title">{errorTitle}</p>
-								<p class="board-error-copy">{error.message}</p>
-								<div class="board-error-actions">
-									{#if error.kind === 'not-found'}
-										{#if privateAccessAction}
-											<form method="GET" action={resolve('/auth/github/start')}>
-												<input type="hidden" name="next" value={cleanNext(authNext)} />
-												<input type="hidden" name="private" value="1" />
-												<button type="submit" class="board-action is-github">
-													<Icon name="github" size={13} />
-													{privateAccessLabel}
-												</button>
-											</form>
-										{/if}
-										<a class="board-action" href={resolve('/')}>Try another repository</a>
-									{:else}
-										{#if signInAction}
-											<form method="GET" action={resolve('/auth/github/start')}>
-												<input type="hidden" name="next" value={cleanNext(authNext)} />
-												<button type="submit" class="board-action is-github">
-													<Icon name="github" size={13} />
-													{signInLabel}
-												</button>
-											</form>
-										{/if}
-										<button type="button" class="board-action" onclick={retry}>Retry</button>
+			{#if loading}
+				<LoadingState
+					title="Loading repository"
+					step={progress || 'Fetching issues from GitHub…'}
+				/>
+			{/if}
+
+			{#if error || authFailed}
+				<div class="board-alert-stack">
+					{#if error}
+						<div class="board-error" role="alert">
+							<p class="board-error-title">{errorTitle}</p>
+							<p class="board-error-copy">{error.message}</p>
+							<div class="board-error-actions">
+								{#if error.kind === 'not-found'}
+									{#if privateAccessAction}
+										<form method="GET" action={resolve('/auth/github/start')}>
+											<input type="hidden" name="next" value={cleanNext(authNext)} />
+											<input type="hidden" name="private" value="1" />
+											<button type="submit" class="board-action is-github">
+												<Icon name="github" size={13} />
+												{privateAccessLabel}
+											</button>
+										</form>
 									{/if}
-									{#if error.retry === 'refresh'}
-										<button type="button" class="board-action" onclick={() => (error = null)}>
-											Dismiss
-										</button>
-									{/if}
-								</div>
-							</div>
-						{/if}
-
-						{#if authFailed}
-							{@render authFailureNotice()}
-						{/if}
-					</div>
-				{/if}
-
-				{#if !loading && !error && counts && counts.issues === 0}
-					<div class="board-empty">
-						<div class="board-empty-card">
-							<p class="board-empty-title">
-								{filtersActive ? 'No issues match this view.' : 'No issues in this repository.'}
-							</p>
-							<p class="board-empty-copy">
-								{#if filtersActive}
-									The current filters hide every issue on the board.
-								{:else if scope === 'open'}
-									This repository has no open issues. It may still have closed ones.
+									<a class="board-action" href={resolve('/')}>Try another repository</a>
 								{:else}
-									GitHub returned no issues for this repository.
+									{#if signInAction}
+										<form method="GET" action={resolve('/auth/github/start')}>
+											<input type="hidden" name="next" value={cleanNext(authNext)} />
+											<button type="submit" class="board-action is-github">
+												<Icon name="github" size={13} />
+												{signInLabel}
+											</button>
+										</form>
+									{/if}
+									<button type="button" class="board-action" onclick={retry}>Retry</button>
 								{/if}
-							</p>
-							{#if filtersActive}
-								<button type="button" class="board-action is-primary" onclick={clearFilters}>
-									Clear filters
-								</button>
-							{:else if scope === 'open'}
-								<button
-									type="button"
-									class="board-action is-primary"
-									onclick={() => changeScope('all')}
-								>
-									Show all issues
-								</button>
-							{:else}
-								<button
-									type="button"
-									class="board-action is-primary"
-									onclick={() => void refresh()}
-								>
-									Refresh board
-								</button>
-							{/if}
+								{#if error.retry === 'refresh'}
+									<button type="button" class="board-action" onclick={() => (error = null)}>
+										Dismiss
+									</button>
+								{/if}
+							</div>
 						</div>
-					</div>
-				{/if}
+					{/if}
 
-				<div class="board-notice-stack">
-					<RefreshNotice
-						{refreshing}
-						{progress}
-						diff={refreshNotice?.diff ?? null}
-						checkedAt={refreshNotice?.checkedAt ?? null}
-						note={refreshNotice?.note ?? null}
-						ondismiss={() => (refreshNotice = null)}
-					/>
+					{#if authFailed}
+						{@render authFailureNotice()}
+					{/if}
 				</div>
+			{/if}
+
+			{#if !loading && !error && counts && counts.issues === 0}
+				<div class="board-empty">
+					<div class="board-empty-card">
+						<p class="board-empty-title">
+							{filtersActive ? 'No issues match this view.' : 'No issues in this repository.'}
+						</p>
+						<p class="board-empty-copy">
+							{#if filtersActive}
+								The current filters hide every issue on the board.
+							{:else if scope === 'open'}
+								This repository has no open issues. It may still have closed ones.
+							{:else}
+								GitHub returned no issues for this repository.
+							{/if}
+						</p>
+						{#if filtersActive}
+							<button type="button" class="board-action is-primary" onclick={clearFilters}>
+								Clear filters
+							</button>
+						{:else if scope === 'open'}
+							<button
+								type="button"
+								class="board-action is-primary"
+								onclick={() => changeScope('all')}
+							>
+								Show all issues
+							</button>
+						{:else}
+							<button type="button" class="board-action is-primary" onclick={() => void refresh()}>
+								Refresh board
+							</button>
+						{/if}
+					</div>
+				</div>
+			{/if}
+
+			<div class="board-notice-stack">
+				<RefreshNotice
+					{refreshing}
+					{progress}
+					diff={refreshNotice?.diff ?? null}
+					checkedAt={refreshNotice?.checkedAt ?? null}
+					note={refreshNotice?.note ?? null}
+					ondismiss={() => (refreshNotice = null)}
+				/>
 			</div>
-		{:else}
+		</section>
+
+		{#if layout === 'split'}
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div
-				class="view-layer"
-				in:fade={{ duration: viewMotion.current ? 0 : 180, easing: cubicOut }}
+				class="split-handle"
+				role="separator"
+				aria-label="Resize graph and board panels"
+				aria-orientation={stackedSplit.current ? 'horizontal' : 'vertical'}
+				aria-valuemin={30}
+				aria-valuemax={70}
+				aria-valuenow={Math.round(split * 100)}
+				aria-valuetext={`${Math.round(split * 100)}% graph, ${Math.round((1 - split) * 100)}% board`}
+				tabindex="0"
+				title="Drag to resize · double-click to reset"
+				onpointerdown={startSplitDrag}
+				onpointermove={moveSplitDrag}
+				onpointerup={endSplitDrag}
+				onpointercancel={cancelSplitDrag}
+				onlostpointercapture={cancelSplitDrag}
+				onkeydown={handleSplitKeydown}
+				ondblclick={resetSplit}
+			>
+				<span class="split-grip" aria-hidden="true"></span>
+			</div>
+
+			<aside
+				class="pane board-pane"
+				aria-label="Project board"
+				in:fly={{
+					x: stackedSplit.current ? 0 : 22,
+					y: stackedSplit.current ? 14 : 0,
+					duration: viewMotion.current ? 0 : 220,
+					easing: cubicOut
+				}}
 				out:fade={{ duration: viewMotion.current ? 0 : 110, easing: cubicOut }}
 			>
 				<ProjectBoardView
@@ -1534,21 +1841,19 @@
 					{authNext}
 					issues={boardCardIssues}
 					allIssues={boardDialogIssues}
+					focusedIssueNumber={selectedNumber}
 					onprojectchange={changeProject}
 					onviewchange={changeProjectView}
 					onprefetchview={prefetchProjectView}
 					onreorderviews={reorderProjectViews}
 					onretry={retryBoard}
 					onrefresh={refreshBoard}
-					onissueselect={handleIssueClick}
+					onissueselect={focusIssueEverywhere}
 					onmove={moveBoardItem}
 					oncreate={createOnBoard}
 					onadd={addExistingToBoard}
 				/>
-				{#if authFailed}
-					<div class="board-alert-stack">{@render authFailureNotice()}</div>
-				{/if}
-			</div>
+			</aside>
 		{/if}
 	</main>
 
@@ -1570,30 +1875,170 @@
 
 <style>
 	.board-shell {
+		--frame-pad: clamp(10px, 1.2vw, 18px);
+		--split-gap: clamp(8px, 1vw, 15px);
 		height: 100dvh;
 		overflow: hidden;
 		background: var(--color-canvas);
 		transition: padding-left 280ms cubic-bezier(0.32, 0.72, 0, 1);
 	}
 
-	/* Both layouts fill the same canvas layer, so switching layouts is a
-	   crossfade over one workspace instead of a page swap. */
-	.view-layer {
-		position: absolute;
-		inset: 0;
+	/* The graph is the workspace. The board is a companion pane, so switching
+	   layouts resizes this surface instead of swapping documents. */
+	.workspace {
+		--split: 0.54;
+		position: relative;
+		display: grid;
+		box-sizing: border-box;
+		height: 100%;
+		min-height: 0;
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr);
+	}
+
+	.workspace.is-split {
+		grid-template-columns:
+			minmax(0, calc((100% - var(--split-gap)) * var(--split)))
+			var(--split-gap)
+			minmax(0, 1fr);
+	}
+
+	.pane {
+		position: relative;
+		min-width: 0;
+		min-height: 0;
 		overflow: hidden;
 	}
 
-	/* The rail is a real column, not an overlay. */
+	.graph-pane {
+		background: var(--color-canvas);
+	}
+
+	.board-pane {
+		background: color-mix(in oklab, var(--color-paper) 52%, var(--color-canvas));
+		container-type: inline-size;
+		container-name: board-pane;
+	}
+
+	/* The gutter is the control. Its grip is invisible at rest and appears on
+	   hover/focus/drag, like a quiet seam between two sheets. */
+	.split-handle {
+		position: relative;
+		z-index: 1;
+		display: grid;
+		place-items: center;
+		user-select: none;
+		outline: none;
+		cursor: col-resize;
+		touch-action: none;
+	}
+
+	/* The gap is visually tight; the grab target is wider than it looks. */
+	.split-handle::before {
+		content: '';
+		position: absolute;
+		inset: 0 -6px;
+	}
+
+	.split-grip {
+		width: 2px;
+		height: 42px;
+		border-radius: 999px;
+		background: rgb(255 253 250 / 0.18);
+		opacity: 0.7;
+		transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
+	}
+
+	.split-handle:hover .split-grip,
+	.split-handle:focus-visible .split-grip,
+	.workspace.is-resizing .split-grip {
+		opacity: 1;
+	}
+
+	.split-handle:focus-visible {
+		border-radius: 8px;
+		outline: 2px solid #aab5ff;
+		outline-offset: -6px;
+	}
+
+	.workspace.is-resizing {
+		user-select: none;
+		cursor: col-resize;
+	}
+
+	.workspace.is-resizing .pane {
+		pointer-events: none;
+	}
+
+	/* Below a comfortable two-pane width the split stacks: the graph stays on
+	   top, the board keeps its full width underneath. */
+	@media (max-width: 900px) {
+		.workspace.is-split {
+			grid-template-columns: minmax(0, 1fr);
+			grid-template-rows:
+				minmax(0, calc((100% - var(--split-gap)) * var(--split)))
+				var(--split-gap)
+				minmax(0, 1fr);
+		}
+
+		.split-handle {
+			cursor: row-resize;
+		}
+
+		.split-handle::before {
+			inset: -6px 0;
+		}
+
+		.split-grip {
+			width: 42px;
+			height: 2px;
+		}
+
+		.workspace.is-resizing {
+			cursor: row-resize;
+		}
+	}
+
+	/* Desktop: a black table with two warm sheets floating on it. Only the
+	   split layout gets the frame; graph-only keeps the canvas edge to edge. */
 	@media (min-width: 768px) and (min-height: 541px) {
 		.board-shell {
 			padding-left: var(--rail-width);
+		}
+
+		.board-shell.is-split {
+			background: #0b0b0b;
+		}
+
+		.board-shell.is-split .workspace {
+			padding: var(--frame-pad);
+		}
+
+		.board-shell.is-split .pane {
+			border: 2px solid color-mix(in oklab, var(--color-warm) 40%, #6e6964);
+			border-radius: 16px;
+			box-shadow: 0 24px 54px -34px rgb(0 0 0 / 0.72);
+			contain: layout;
 		}
 
 		@media (prefers-reduced-motion: no-preference) {
 			:global(html.rail-collapsed) .board-shell {
 				transition-duration: 220ms;
 			}
+		}
+	}
+
+	@media (max-width: 767px), (max-height: 540px) {
+		.board-shell {
+			--split-gap: 10px;
+		}
+
+		.split-grip {
+			background: color-mix(in oklab, var(--color-ink) 18%, transparent);
+		}
+
+		.split-handle:focus-visible {
+			outline-color: var(--color-brand-strong);
 		}
 	}
 
