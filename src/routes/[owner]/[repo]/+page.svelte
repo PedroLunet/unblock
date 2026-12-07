@@ -395,11 +395,9 @@
 	let dragPointerId: number | null = null;
 	let dragMetrics: { start: number; available: number; vertical: boolean } | null = null;
 	let splitHandleEl: HTMLElement | null = null;
-	let splitFrame: number | null = null;
 	let liveSplit = DEFAULT_SPLIT;
 	let lastPointerX = 0;
 	let lastPointerY = 0;
-	let lastAnnouncedSplit = -1;
 
 	// The committed ratio lives on the workspace itself; during a drag the grid
 	// track is written directly, so Svelte never re-renders per pointer move.
@@ -435,7 +433,6 @@
 		alive = false;
 		cancelScheduledRebuild();
 		cancelBoardWarmup();
-		if (splitFrame !== null) cancelAnimationFrame(splitFrame);
 	});
 
 	/* --- split pane: the black gutter is the resize control --- */
@@ -481,37 +478,22 @@
 	}
 
 	/**
-	 * During a pointer drag the ratio bypasses Svelte entirely: one inline grid
-	 * track per animation frame keeps the panes glued to the cursor. The
+	 * The pointer writes the grid track directly, in the same task as the move,
+	 * so the seam never waits a frame to catch up. The browser already paints at
+	 * most once per frame, so extra style writes are coalesced for free. The
 	 * committed `split` state is only written on release.
 	 */
-	function setLiveSplit(ratio: number, force = false): void {
-		if (!force && Math.abs(ratio - liveSplit) < 0.0001) return;
+	function setLiveSplit(ratio: number): void {
 		liveSplit = ratio;
 		const el = workspaceEl;
 		const metrics = dragMetrics;
-		if (el && metrics) {
-			const track = Math.max(0, metrics.available * ratio);
-			if (metrics.vertical) {
-				el.style.gridTemplateRows = `minmax(0, ${track}px) var(--split-gap) minmax(0, 1fr)`;
-			} else {
-				el.style.gridTemplateColumns = `minmax(0, ${track}px) var(--split-gap) minmax(0, 1fr)`;
-			}
+		if (!el || !metrics) return;
+		const track = Math.max(0, metrics.available * ratio);
+		if (metrics.vertical) {
+			el.style.gridTemplateRows = `minmax(0, ${track}px) var(--split-gap) minmax(0, 1fr)`;
+		} else {
+			el.style.gridTemplateColumns = `minmax(0, ${track}px) var(--split-gap) minmax(0, 1fr)`;
 		}
-		const percent = Math.round(ratio * 100);
-		if (percent === lastAnnouncedSplit || !splitHandleEl) return;
-		lastAnnouncedSplit = percent;
-		splitHandleEl.setAttribute('aria-valuenow', String(percent));
-		splitHandleEl.setAttribute('aria-valuetext', `${percent}% graph, ${100 - percent}% board`);
-	}
-
-	function queueLiveSplit(): void {
-		if (splitFrame !== null) return;
-		splitFrame = requestAnimationFrame(() => {
-			splitFrame = null;
-			if (!resizing || !dragMetrics) return;
-			setLiveSplit(splitRatioFromPoint(lastPointerX, lastPointerY, dragMetrics));
-		});
 	}
 
 	function startSplitDrag(event: PointerEvent): void {
@@ -526,11 +508,10 @@
 		dragPointerId = event.pointerId;
 		dragMetrics = metrics;
 		liveSplit = split;
-		lastAnnouncedSplit = -1;
 		lastPointerX = event.clientX;
 		lastPointerY = event.clientY;
 		resizing = true;
-		setLiveSplit(splitRatioFromPoint(lastPointerX, lastPointerY, metrics), true);
+		setLiveSplit(splitRatioFromPoint(lastPointerX, lastPointerY, metrics));
 	}
 
 	function moveSplitDrag(event: PointerEvent): void {
@@ -538,7 +519,9 @@
 		event.preventDefault();
 		lastPointerX = event.clientX;
 		lastPointerY = event.clientY;
-		queueLiveSplit();
+		const next = splitRatioFromPoint(lastPointerX, lastPointerY, dragMetrics);
+		if (Math.abs(next - liveSplit) < 0.0001) return;
+		setLiveSplit(next);
 	}
 
 	function finishSplitDrag(point?: { x: number; y: number }): void {
@@ -547,12 +530,8 @@
 			lastPointerX = point.x;
 			lastPointerY = point.y;
 		}
-		if (splitFrame !== null) {
-			cancelAnimationFrame(splitFrame);
-			splitFrame = null;
-		}
 		if (dragMetrics) {
-			setLiveSplit(splitRatioFromPoint(lastPointerX, lastPointerY, dragMetrics), true);
+			liveSplit = splitRatioFromPoint(lastPointerX, lastPointerY, dragMetrics);
 		}
 		const finalSplit = liveSplit;
 		const handle = splitHandleEl;
@@ -568,6 +547,7 @@
 			workspaceEl.style.removeProperty('grid-template-columns');
 			workspaceEl.style.removeProperty('grid-template-rows');
 		}
+		// The pane takes the committed size; BoardCanvas refits once on release.
 		if (handle && pointerId !== null && handle.hasPointerCapture(pointerId)) {
 			try {
 				handle.releasePointerCapture(pointerId);
