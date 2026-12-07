@@ -1896,8 +1896,9 @@
 
 	.board-pane {
 		background: color-mix(in oklab, var(--color-paper) 52%, var(--color-canvas));
-		container-type: inline-size;
-		container-name: board-pane;
+		/* Keep the pane's size independent of the board contents without
+		   re-enabling container queries (which WebKit recalculates per frame). */
+		contain: inline-size;
 	}
 
 	/* The gutter is the control. Its grip is invisible at rest and appears on

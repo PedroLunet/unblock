@@ -194,9 +194,49 @@
 	let activeView = $derived(board?.activeView ?? null);
 	let selectedViewNumber = $derived(activeViewNumber ?? activeView?.number ?? null);
 	let boardRoot = $state<HTMLElement | null>(null);
+	// The board sizes its chrome to its own pane, not the window. A
+	// ResizeObserver drives these classes instead of CSS container queries:
+	// WebKit recalculates every descendant's styles on each container width
+	// change, which made dragging the split gutter crawl on large boards.
+	let chromeCompact = $state(false);
+	let chromeTight = $state(false);
+	let chromeCondensed = $state(false);
+	let lastCompact = false;
+	let lastTight = false;
+	let lastCondensed = false;
 	/** Selection plus active view: both changes should bring the card back. */
 	let revealKey = $derived(`${focusedIssueNumber ?? ''}:${board?.activeView.number ?? ''}`);
 	let lastRevealKey = '';
+
+	$effect(() => {
+		const root = boardRoot;
+		if (!root || typeof ResizeObserver === 'undefined') return;
+		const apply = (width: number): void => {
+			const compact = width <= 960;
+			const tight = width <= 700;
+			const condensed = width <= 1180;
+			if (compact !== lastCompact) {
+				lastCompact = compact;
+				chromeCompact = compact;
+			}
+			if (tight !== lastTight) {
+				lastTight = tight;
+				chromeTight = tight;
+			}
+			if (condensed !== lastCondensed) {
+				lastCondensed = condensed;
+				chromeCondensed = condensed;
+			}
+		};
+		const width = root.clientWidth;
+		if (width > 0) apply(width);
+		const observer = new ResizeObserver((entries) => {
+			const width = entries[0]?.contentRect.width ?? 0;
+			if (width > 0) apply(width);
+		});
+		observer.observe(root);
+		return () => observer.disconnect();
+	});
 
 	$effect(() => {
 		const key = revealKey;
@@ -880,7 +920,13 @@
 	}
 </script>
 
-<div class="project-board" bind:this={boardRoot}>
+<div
+	class="project-board"
+	class:is-compact={chromeCompact}
+	class:is-tight={chromeTight}
+	class:is-condensed={chromeCondensed}
+	bind:this={boardRoot}
+>
 	{#if sessionLoading && !board}
 		<LoadingState title="Opening project board" step="Checking your GitHub session…" />
 	{:else if !signedIn}
@@ -2383,57 +2429,53 @@
 	}
 
 	/* Below a comfortable desktop canvas the chrome becomes two tidy lines:
-	   identity and actions, then the view strip. Same pieces, no wrapper. */
-	@container board-pane (max-width: 960px) {
-		.project-header {
-			grid-template-columns: minmax(0, 1fr) max-content;
-			grid-template-areas:
-				'identity actions'
-				'tabs toolbar';
-			row-gap: 2px;
-		}
+	   identity and actions, then the view strip. Same pieces, no wrapper.
+	   Widths are class-driven (see the ResizeObserver above); container queries
+	   made WebKit recalculate every card's style on every split-drag frame. */
+	.project-board.is-compact .project-header {
+		grid-template-columns: minmax(0, 1fr) max-content;
+		grid-template-areas:
+			'identity actions'
+			'tabs toolbar';
+		row-gap: 2px;
+	}
 
-		.view-tabs {
-			justify-self: stretch;
-			padding-left: 0;
-		}
+	.project-board.is-compact .view-tabs {
+		justify-self: stretch;
+		padding-left: 0;
+	}
 
-		.view-toolbar {
-			justify-self: end;
-		}
+	.project-board.is-compact .view-toolbar {
+		justify-self: end;
 	}
 
 	/* A split pane is often narrower than a phone. Tighten the edges and the
 	   columns so the board still reads as columns, not one tunnel. */
-	@container board-pane (max-width: 700px) {
-		.project-header {
-			padding: 7px 12px 3px;
-		}
+	.project-board.is-tight .project-header {
+		padding: 7px 12px 3px;
+	}
 
-		.board-scroll {
-			padding: 0 12px;
-		}
+	.project-board.is-tight .board-scroll {
+		padding: 0 12px;
+	}
 
-		.view-sheet {
-			margin: 2px 12px 12px;
-		}
+	.project-board.is-tight .view-sheet {
+		margin: 2px 12px 12px;
+	}
 
-		.board-columns {
-			gap: 12px;
-		}
+	.project-board.is-tight .board-columns {
+		gap: 12px;
+	}
 
-		.view-count,
-		.view-hidden {
-			display: none;
-		}
+	.project-board.is-tight .view-count,
+	.project-board.is-tight .view-hidden {
+		display: none;
 	}
 
 	/* Grouping context is the first thing to go when the chrome gets tight;
 	   the column labels already spell the field's options out. */
-	@container board-pane (max-width: 1180px) {
-		.project-subtitle {
-			display: none;
-		}
+	.project-board.is-condensed .project-subtitle {
+		display: none;
 	}
 
 	@media (max-width: 767px), (max-height: 540px) {
