@@ -77,6 +77,7 @@ function fixturePR(number: number, state: LinkedPR['state'], draft = false): Lin
 		url: `https://github.com/o/r/pull/${number}`,
 		state,
 		draft,
+		reviewRequested: false,
 		author: 'alice',
 		mergedAt: null,
 		mergeStateUnknown: false,

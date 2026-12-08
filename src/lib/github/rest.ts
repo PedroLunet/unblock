@@ -275,6 +275,8 @@ function prFromIssueShape(raw: RestIssue, owner: string, repo: string): LinkedPR
 		url: raw.html_url,
 		state: raw.state === 'open' ? 'open' : merged ? 'merged' : 'closed',
 		draft: null,
+		// Issue-shaped REST payloads carry neither draft nor reviewer data.
+		reviewRequested: null,
 		author: raw.user?.login ?? null,
 		mergedAt,
 		mergeStateUnknown: raw.state === 'closed' && raw.pull_request.merged_at === undefined,
@@ -289,6 +291,8 @@ function mapRestPull(raw: RestPull): LinkedPR {
 		url: raw.html_url,
 		state: raw.merged_at ? 'merged' : raw.state,
 		draft: raw.draft ?? false,
+		// The PR list endpoint omits requested reviewers; only GraphQL knows.
+		reviewRequested: null,
 		author: raw.user?.login ?? null,
 		mergedAt: raw.merged_at,
 		mergeStateUnknown: false,

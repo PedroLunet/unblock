@@ -80,6 +80,11 @@ export interface LinkedPR {
 	state: LinkedPRState;
 	/** null when unknown (e.g. a PR glimpsed through a REST issue-shaped payload). */
 	draft: boolean | null;
+	/**
+	 * true while the PR waits on a requested reviewer (user or team).
+	 * null when unknown (anonymous REST list payloads omit reviewers).
+	 */
+	reviewRequested: boolean | null;
 	author: string | null;
 	mergedAt: string | null;
 	/** true when we know it is closed but could not tell merged from closed-unmerged. */
