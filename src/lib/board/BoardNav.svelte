@@ -1199,6 +1199,7 @@
 		flex-direction: column;
 		min-height: 0;
 		padding: 10px 10px 6px;
+		overflow-x: clip;
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		scrollbar-width: thin;
@@ -1374,6 +1375,8 @@
 	.rail-search {
 		position: relative;
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		min-width: 0;
 		margin: 2px 2px 0;
 	}
 
@@ -1397,6 +1400,7 @@
 		gap: 7px;
 		box-sizing: border-box;
 		width: 100%;
+		min-width: 0;
 		height: 34px;
 		margin: 0;
 		padding: 0 9px;
