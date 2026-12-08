@@ -164,9 +164,11 @@
 			? `@${session.user.login}`
 			: session.loading
 				? 'Checking session…'
-				: session.configured
-					? 'Sign in'
-					: 'Sign-in unavailable'
+				: session.error
+					? 'Session check failed'
+					: session.configured
+						? 'Sign in'
+						: 'Sign-in unavailable'
 	);
 	let refreshValue = $derived.by(() => {
 		if (loading) return 'Waiting';
@@ -1028,6 +1030,10 @@
 					<p class="menu-note menu-loading">
 						<Ring size={11} />
 						Checking GitHub session…
+					</p>
+				{:else if session.error}
+					<p class="menu-note">
+						Couldn't check your GitHub session. Try again from the account menu.
 					</p>
 				{:else}
 					<p class="menu-note">GitHub sign-in is not configured on this deployment.</p>
