@@ -106,8 +106,13 @@
 		return 'bg-quiet';
 	}
 
+	function hasReviewRequest(pr: LinkedPR): boolean {
+		return pr.state === 'open' && pr.reviewRequested === true;
+	}
+
 	function prTitle(pr: LinkedPR): string {
-		return `${prStatus(pr).toUpperCase()} PR #${pr.number}${pr.author ? ` by @${pr.author}` : ''} — ${pr.title}`;
+		const review = hasReviewRequest(pr) ? ' — review requested' : '';
+		return `${prStatus(pr).toUpperCase()} PR #${pr.number}${pr.author ? ` by @${pr.author}` : ''} — ${pr.title}${review}`;
 	}
 
 	function hideBrokenAvatar(event: Event): void {
@@ -316,10 +321,13 @@
 	>
 		<div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
 			{#each linkedPRs as pr (pr.number)}
-				<span class="pr-chip" title={prTitle(pr)}>
+				<span class="pr-chip" class:pr-chip-review={hasReviewRequest(pr)} title={prTitle(pr)}>
 					<span class="h-1.5 w-1.5 shrink-0 rounded-full {prDotClass(pr)}" aria-hidden="true"
 					></span>
 					<span class="sr-only">{prStatus(pr)} PR</span>
+					{#if hasReviewRequest(pr)}
+						<span class="sr-only">review requested</span>
+					{/if}
 					<span class="font-mono text-[9.5px] font-medium text-muted tabular-nums">
 						#{pr.number}
 					</span>
@@ -570,6 +578,23 @@
 		border-radius: 5px;
 		background: var(--color-chip);
 		white-space: nowrap;
+	}
+
+	/* Pending review request: a warm ring inside the chip's own box. The
+	   tooltip and screen-reader text repeat the cue, so colour is not the
+	   only signal. An inset ring is used because the footer row clips
+	   anything painted outside the chip. */
+	.pr-chip-review {
+		border-color: color-mix(in oklab, var(--color-industrial) 50%, var(--color-chip-line));
+		background: color-mix(in oklab, var(--color-industrial) 7%, var(--color-chip));
+		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-industrial) 55%, transparent);
+	}
+
+	@media (prefers-contrast: more) {
+		.pr-chip-review {
+			border-color: var(--color-launch);
+			box-shadow: inset 0 0 0 1px var(--color-launch);
+		}
 	}
 
 	.blocked-badge {

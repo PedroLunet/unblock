@@ -392,6 +392,9 @@
 										{#if pr.crossRepository === true}
 											<span class="text-neutral-500"> (cross-repo)</span>
 										{/if}
+										{#if pr.reviewRequested === true}
+											<span class="text-neutral-500"> (review requested)</span>
+										{/if}
 									</span>
 								{/each}
 							{/if}
