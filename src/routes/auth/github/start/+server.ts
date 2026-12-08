@@ -1,7 +1,7 @@
 import {
 	authConfigured,
 	oauthAuthorizeUrl,
-	readSession,
+	readSessionWithSharedToken,
 	redirectResponse,
 	writeOAuthState
 } from '#lib/server/auth.ts';
@@ -15,7 +15,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		});
 	}
 
-	const current = await readSession(cookies);
+	const current = await readSessionWithSharedToken(cookies);
 	const granted = new Set(current?.scopes ?? []);
 	const next = url.searchParams.get('next') ?? '/';
 	// Re-authorizing to add one scope must not silently drop the others.

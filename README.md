@@ -40,6 +40,11 @@ they exist, which drowns out real diagnostics. Also run `bun run gen` after a
 - Sign in with GitHub: OAuth App flow. The access token stays server-side in an
   encrypted, HttpOnly cookie and is never exposed to browser JavaScript; the
   browser talks to `/api/github/graphql`, which proxies requests to GitHub.
+  When the `SESSION_TOKENS` KV binding is configured, the newest token for a
+  GitHub user is also stored there and used by every signed-in device, so
+  authorizing on one device doesn't invalidate the others. KV writes can take
+  a short time to reach every location, so a request rejected by GitHub is
+  retried once with the shared token before the device is signed out.
   Signing in unlocks GraphQL mode: 5,000 req/hr, complete linked-PR and
   native-relationship data, and private repos if you also grant the `repo`
   scope. Public-only editing asks for `public_repo` (requested when "Allow
@@ -62,6 +67,13 @@ they exist, which drowns out real diagnostics. Also run `bun run gen` after a
 4. For production, add the same values as Worker secrets:
    `bunx wrangler secret put GITHUB_CLIENT_ID` (and the other two). For
    `bun run preview`, put them in `.dev.vars` instead.
+5. Optional but recommended: create the KV namespace that shares the current
+   GitHub token across devices and put its id in the `SESSION_TOKENS` binding
+   in `wrangler.jsonc`:
+   `bunx wrangler kv namespace create unblock-session-tokens`. Without the
+   binding, each device keeps its own token in its session cookie. The shared
+   token is only replaced by a new sign-in, so signing out on one device leaves
+   the others signed in.
 
 If the three variables are absent, the app still runs anonymously and the UI
 reports that sign-in is not configured.
