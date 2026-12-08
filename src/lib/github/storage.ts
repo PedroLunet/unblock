@@ -3,7 +3,7 @@ import type { RepoSnapshot } from './snapshot';
 import type { AuthMode, RepoData } from './types';
 
 const LEGACY_PAT_KEY = 'unblock:pat';
-const CACHE_PREFIX = 'unblock:repo:v6';
+const CACHE_PREFIX = 'unblock:repo:v7';
 const SNAPSHOT_PREFIX = 'unblock:snapshot:v2';
 /**
  * Reuse a cached payload for page loads and scope switches within this window.

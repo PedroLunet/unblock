@@ -78,6 +78,7 @@ function fixturePR(number: number, state: LinkedPR['state'], draft = false): Lin
 		state,
 		draft,
 		reviewRequested: false,
+		changesRequested: false,
 		author: 'alice',
 		mergedAt: null,
 		mergeStateUnknown: false,

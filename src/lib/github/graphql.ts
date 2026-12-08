@@ -134,6 +134,7 @@ interface GqlPull {
 	isDraft: boolean | null;
 	mergedAt: string | null;
 	reviewRequests: { totalCount: number } | null;
+	reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null;
 	author: GqlActor | null;
 }
 
@@ -211,6 +212,7 @@ const ISSUE_CORE = `
 const PR_CORE = `
 	number title url state isDraft mergedAt
 	reviewRequests(first: 1) { totalCount }
+	reviewDecision
 	author { login }
 `;
 
@@ -283,6 +285,7 @@ function mapGqlPull(node: GqlPull, owner: string, repo: string): LinkedPR {
 		// GitHub drops a request once its reviewer responds, so this only
 		// reflects reviews that are still pending.
 		reviewRequested: (node.reviewRequests?.totalCount ?? 0) > 0,
+		changesRequested: node.reviewDecision === 'CHANGES_REQUESTED',
 		author: node.author?.login ?? null,
 		mergedAt: node.mergedAt,
 		mergeStateUnknown: false,

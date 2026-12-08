@@ -85,6 +85,11 @@ export interface LinkedPR {
 	 * null when unknown (anonymous REST list payloads omit reviewers).
 	 */
 	reviewRequested: boolean | null;
+	/**
+	 * true while a submitted "changes requested" review still stands.
+	 * null when unknown (anonymous REST list payloads omit review decisions).
+	 */
+	changesRequested: boolean | null;
 	author: string | null;
 	mergedAt: string | null;
 	/** true when we know it is closed but could not tell merged from closed-unmerged. */
