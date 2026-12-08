@@ -150,9 +150,11 @@ linkable, and the last project/view is remembered per repository.
 - **Two floating sheets, one black table — in the split only.** On desktop the
   split view sits on a black frame: the graph and board are separate warm
   panels with rounded corners, a 2px gray edge and a tight gap instead of two
-  pages welded together. Graph-only keeps its original full-bleed dependency
-  canvas with no window around it. On compact screens the split sheets go
-  full-bleed for vertical space.
+  pages welded together. Side by side, the graph sheet sits flush against the
+  rail — the rail is the table's left edge, so there is no second inset
+  between them. Graph-only keeps its original full-bleed dependency canvas
+  with no window around it. On compact screens the split sheets go full-bleed
+  for vertical space.
 - **The gutter is the resize control.** Drag the gap between the panels to set
   the graph/board width (or height when stacked); the cursor and a quiet grip
   appear on hover, the ratio is saved for this browser, `←/→` (or `↑/↓` when

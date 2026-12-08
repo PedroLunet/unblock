@@ -2002,6 +2002,15 @@
 			contain: layout;
 		}
 
+		/* Side by side, the rail is already the table's left edge: the graph
+		   sheet sits flush against it with no second inset. Stacked keeps the
+		   full frame because the rail is not beside it. */
+		@media (min-width: 901px) {
+			.board-shell.is-split .workspace {
+				padding-left: 0;
+			}
+		}
+
 		@media (prefers-reduced-motion: no-preference) {
 			:global(html.rail-collapsed) .board-shell {
 				transition-duration: 220ms;
