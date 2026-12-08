@@ -10,6 +10,7 @@
 	import AuthControls from '#lib/auth/AuthControls.svelte';
 	import { session } from '#lib/auth/session.svelte.ts';
 	import mark from '#lib/assets/unblock-mark.svg';
+	import CommandPalette from '#lib/board/CommandPalette.svelte';
 	import { NO_ITERATION } from '#lib/board/graph.ts';
 	import type { BoardCounts, FilterOptions } from '#lib/board/graph.ts';
 	import type { FetchScope, ProjectIterations } from '#lib/github';
@@ -101,9 +102,16 @@
 	let menuStyle = $state('left:-9999px;top:-9999px;');
 	let railEl = $state<HTMLElement | null>(null);
 	let panelToggleEl = $state<HTMLButtonElement | null>(null);
-	let searchInputEl = $state<HTMLInputElement | null>(null);
+	let paletteOpen = $state(false);
+	let paletteOrigin = $state<{ x: number; y: number; width: number; height: number } | null>(null);
+	let isApple = $state(false);
+	let shortcut = $derived(isApple ? '⌘K' : 'Ctrl K');
+	let alternateShortcut = $derived(isApple ? '⌘⌥K' : 'Ctrl Alt K');
+	let shortcutHint = $derived(`Find an issue · ${shortcut}, ${alternateShortcut} or /`);
+	let keyShortcuts = $derived(isApple ? 'Meta+K Meta+Alt+K /' : 'Control+K Control+Alt+K /');
 
 	onMount(() => {
+		isApple = /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent);
 		const sync = (event: StorageEvent) => {
 			if (event.key !== null && event.key !== RAIL_COLLAPSED_KEY) return;
 			const stored = readCollapsed();
@@ -111,7 +119,6 @@
 			applyCollapsed(stored, false);
 			if (stored) {
 				closeMenu(false);
-				searchOpen = false;
 			}
 		};
 		window.addEventListener('storage', sync);
@@ -196,52 +203,38 @@
 			: 'Data notes'
 	);
 
-	let searchQuery = $state('');
-	let searchOpen = $state(false);
-	let searchEl = $state<HTMLElement | null>(null);
-	let searchMatches = $derived.by(() => {
-		const query = searchQuery.trim().toLowerCase();
-		if (!query) return [];
-		const numeric = /^#?\d+$/.test(query) ? Number(query.replace(/^#/, '')) : null;
-		const scored = issueIndex
-			.map((issue) => {
-				const title = issue.title.toLowerCase();
-				let score = 99;
-				if (numeric !== null && issue.number === numeric) score = 0;
-				else if (numeric !== null && String(issue.number).startsWith(query.replace(/^#/, '')))
-					score = 1;
-				else if (title.startsWith(query)) score = 2;
-				else if (title.includes(query)) score = 3;
-				else if (numeric !== null && String(issue.number).includes(String(numeric))) score = 4;
-				return { issue, score };
-			})
-			.filter((entry) => entry.score < 99)
-			.sort((a, b) => a.score - b.score)
-			.slice(0, 6);
-		return scored.map((entry) => entry.issue);
-	});
+	function openPalette(trigger?: HTMLElement | null): void {
+		closeMenu(false);
+		const rect = trigger?.getBoundingClientRect();
+		if (
+			rect &&
+			rect.width > 0 &&
+			rect.height > 0 &&
+			rect.bottom > 0 &&
+			rect.right > 0 &&
+			rect.top < window.innerHeight &&
+			rect.left < window.innerWidth
+		) {
+			paletteOrigin = {
+				x: rect.left + rect.width / 2,
+				y: rect.top + rect.height / 2,
+				width: rect.width,
+				height: rect.height
+			};
+		} else {
+			paletteOrigin = null;
+		}
+		if (isMobile) panelOpen = false;
+		paletteOpen = true;
+	}
 
-	function chooseSearchIssue(issue: { number: number; title: string }): void {
-		searchQuery = '';
-		searchOpen = false;
+	function selectFromPalette(issueNumber: number): void {
+		paletteOpen = false;
 		closeMenu(false);
 		if (isMobile) panelOpen = false;
-		onissueselect?.(issue.number);
+		onissueselect?.(issueNumber);
 	}
 
-	function handleSearchKeydown(event: KeyboardEvent): void {
-		if (event.key === 'Escape') {
-			event.preventDefault();
-			event.stopPropagation();
-			searchQuery = '';
-			searchOpen = false;
-			return;
-		}
-		if (event.key === 'Enter' && searchMatches.length > 0) {
-			event.preventDefault();
-			chooseSearchIssue(searchMatches[0]);
-		}
-	}
 	let menuTitle = $derived.by(() => {
 		switch (shownMenu) {
 			case 'scope':
@@ -295,9 +288,9 @@
 		return response(t) - residual * settle;
 	}
 
-	// Svelte always passes the transitioning node; these are property-only.
-	// eslint-disable-next-line @typescript-eslint/no-unused-vars
+	// Svelte validates the transition signature even though these are property-only.
 	function popIn(node: Element): TransitionConfig {
+		void node;
 		return {
 			duration: motion.current ? 0 : SPRING_ENTER_MS,
 			easing: linear,
@@ -312,8 +305,8 @@
 		};
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-unused-vars
 	function popOut(node: Element): TransitionConfig {
+		void node;
 		return {
 			duration: motion.current ? 0 : 120,
 			easing: cubicOut,
@@ -354,17 +347,7 @@
 
 	function toggleCollapsed(): void {
 		closeMenu(false);
-		searchOpen = false;
 		applyCollapsed(!collapsed);
-	}
-
-	function expandForSearch(): void {
-		if (!collapsed) {
-			searchInputEl?.focus({ preventScroll: true });
-			return;
-		}
-		applyCollapsed(false, false);
-		void tick().then(() => searchInputEl?.focus({ preventScroll: true }));
 	}
 
 	function focusPanelStart(): void {
@@ -390,7 +373,7 @@
 			return;
 		}
 
-		searchOpen = false;
+		paletteOpen = false;
 		if (menu === null) {
 			menuEl = null;
 			menuStyle = 'left:-9999px;top:-9999px;';
@@ -483,17 +466,50 @@
 	function handlePointerDown(event: PointerEvent): void {
 		const target = event.target;
 		if (!(target instanceof Node)) return;
-		if (menu === null) {
-			if (searchOpen && searchEl && !searchEl.contains(target)) searchOpen = false;
-			return;
-		}
+		if (menu === null) return;
 		// On compact screens the Drawer owns the scrim and outside dismissal.
 		if (isMobile) return;
 		if (railEl?.contains(target) || menuEl?.contains(target)) return;
 		closeMenu(false);
 	}
 
+	function isTypingTarget(target: EventTarget | null): boolean {
+		if (!(target instanceof HTMLElement)) return false;
+		return target.isContentEditable || target.closest('input, textarea, select') !== null;
+	}
+
 	function handleKeydown(event: KeyboardEvent): void {
+		const command = (event.metaKey || event.ctrlKey) && !event.shiftKey;
+		const isK = event.key.toLowerCase() === 'k' || event.code === 'KeyK';
+		// Firefox owns Cmd/Ctrl+Option+K and some browsers own Cmd/Ctrl+K, so
+		// the palette also has a plain `/` shortcut while the user isn't typing.
+		const alternate = command && event.altKey && isK && !event.getModifierState('AltGraph');
+		const primary = command && !event.altKey && isK;
+
+		if (!event.defaultPrevented && !event.repeat && (primary || alternate)) {
+			event.preventDefault();
+			// Keyboard toggles are high-frequency: open in place with a fast fade
+			// instead of replaying the rail-to-center travel used on click.
+			if (paletteOpen) paletteOpen = false;
+			else openPalette(null);
+			return;
+		}
+
+		if (
+			!event.defaultPrevented &&
+			!event.repeat &&
+			!paletteOpen &&
+			event.key === '/' &&
+			!event.metaKey &&
+			!event.ctrlKey &&
+			!event.altKey &&
+			!isTypingTarget(event.target)
+		) {
+			event.preventDefault();
+			openPalette(null);
+			return;
+		}
+
 		if (menu !== null) {
 			// Mobile focus trapping and Escape belong to the Drawer shell.
 			if (!isMobile && event.key === 'Escape') {
@@ -503,12 +519,6 @@
 			return;
 		}
 
-		if (event.key === 'Escape' && searchOpen) {
-			event.preventDefault();
-			searchQuery = '';
-			searchOpen = false;
-			return;
-		}
 		if (isMobile && panelOpen && event.key === 'Escape') {
 			event.preventDefault();
 			closePanel(true);
@@ -633,75 +643,33 @@
 					</div>
 				</div>
 
-				<div class="rail-search" bind:this={searchEl} role="search">
+				<div class="rail-search" role="search">
 					<button
 						type="button"
 						class="rail-item rail-search-trigger"
 						aria-label="Find an issue"
-						title={railHint ? 'Find an issue' : undefined}
+						aria-keyshortcuts={keyShortcuts}
+						title={shortcutHint}
 						tabindex={railCollapsed ? undefined : -1}
-						onclick={expandForSearch}
+						onclick={(event) => openPalette(event.currentTarget)}
 					>
 						<span class="rail-icon"><Icon name="search" size={15} /></span>
 					</button>
-					<div class="rail-search-field">
+					<button
+						type="button"
+						class="rail-search-field"
+						aria-label="Find an issue"
+						aria-keyshortcuts={keyShortcuts}
+						title={shortcutHint}
+						tabindex={railCollapsed ? -1 : undefined}
+						onclick={(event) => openPalette(event.currentTarget)}
+					>
 						<span class="rail-search-icon" aria-hidden="true">
 							<Icon name="search" size={13} />
 						</span>
-						<input
-							bind:this={searchInputEl}
-							type="search"
-							class="rail-search-input"
-							placeholder="Find an issue…"
-							aria-label="Find an issue by number or title"
-							aria-controls="rail-search-results"
-							tabindex={railCollapsed ? -1 : undefined}
-							autocomplete="off"
-							autocapitalize="none"
-							autocorrect="off"
-							spellcheck="false"
-							bind:value={searchQuery}
-							onfocus={() => (searchOpen = true)}
-							oninput={() => (searchOpen = true)}
-							onkeydown={handleSearchKeydown}
-						/>
-						{#if searchQuery}
-							<button
-								type="button"
-								class="rail-search-clear"
-								aria-label="Clear search"
-								onclick={() => {
-									searchQuery = '';
-									searchOpen = false;
-								}}
-							>
-								<Icon name="x" size={12} />
-							</button>
-						{/if}
-					</div>
-					{#if searchOpen && searchQuery.trim() !== ''}
-						<div id="rail-search-results" class="rail-search-results" aria-live="polite">
-							{#if searchMatches.length > 0}
-								{#each searchMatches as issue (issue.number)}
-									<button
-										type="button"
-										class="rail-search-result"
-										title={issue.title}
-										onpointerdown={(event) => event.preventDefault()}
-										onclick={() => chooseSearchIssue(issue)}
-									>
-										<span class="rail-search-number">#{issue.number}</span>
-										<span class="rail-search-title">{issue.title}</span>
-										{#if issue.state === 'closed'}
-											<span class="rail-search-state">closed</span>
-										{/if}
-									</button>
-								{/each}
-							{:else}
-								<p class="rail-search-empty">No matching issues in this view.</p>
-							{/if}
-						</div>
-					{/if}
+						<span class="rail-search-label">Find an issue…</span>
+						<kbd class="rail-search-kbd" aria-hidden="true">{shortcut}</kbd>
+					</button>
 				</div>
 
 				<div class="rail-group">
@@ -1184,6 +1152,14 @@
 	</Drawer>
 {/if}
 
+<CommandPalette
+	open={paletteOpen}
+	issues={issueIndex}
+	origin={paletteOrigin}
+	onclose={() => (paletteOpen = false)}
+	onselect={selectFromPalette}
+/>
+
 <svelte:window
 	onpointerdown={handlePointerDown}
 	onkeydown={handleKeydown}
@@ -1420,11 +1396,20 @@
 		align-items: center;
 		gap: 7px;
 		box-sizing: border-box;
+		width: 100%;
 		height: 34px;
+		margin: 0;
 		padding: 0 9px;
+		overflow: clip;
 		border: 1px solid var(--color-line);
 		border-radius: 7px;
 		background: var(--color-canvas);
+		color: var(--color-quiet);
+		font-family: inherit;
+		font-size: 12px;
+		text-align: left;
+		cursor: pointer;
+		touch-action: manipulation;
 		opacity: 1;
 		visibility: visible;
 		transition:
@@ -1435,10 +1420,14 @@
 			visibility 0s linear 0s;
 	}
 
-	.rail-search-field:focus-within {
-		border-color: color-mix(in oklab, var(--color-brand) 45%, transparent);
-		background: var(--color-paper);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-brand) 11%, transparent);
+	.rail-search-field:focus-visible {
+		outline: 2px solid var(--color-brand-strong);
+		outline-offset: -2px;
+	}
+
+	.rail-search-field:focus-visible .rail-search-icon,
+	.rail-search-field:focus-visible .rail-search-label {
+		color: var(--color-ink);
 	}
 
 	.rail-search-icon {
@@ -1446,116 +1435,33 @@
 		flex: none;
 		place-items: center;
 		color: var(--color-quiet);
+		transition: color 130ms ease;
 	}
 
-	.rail-search-input {
-		width: 100%;
+	.rail-search-label {
+		flex: 1;
 		min-width: 0;
-		height: 100%;
-		padding: 0;
-		border: 0;
-		background: transparent;
-		color: var(--color-ink);
-		font-family: var(--font-sans);
-		font-size: 12px;
-		outline: none;
-	}
-
-	.rail-search-input::placeholder {
-		color: var(--color-quiet);
-	}
-
-	.rail-search-input::-webkit-search-cancel-button {
-		display: none;
-	}
-
-	.rail-search-clear {
-		display: grid;
-		flex: none;
-		place-items: center;
-		width: 20px;
-		height: 20px;
-		padding: 0;
-		border: 0;
-		border-radius: 4px;
-		background: transparent;
-		color: var(--color-quiet);
-		cursor: pointer;
-	}
-
-	.rail-search-clear:focus-visible {
-		outline: 2px solid var(--color-brand-strong);
-		outline-offset: 1px;
-	}
-
-	.rail-search-results {
-		position: absolute;
-		top: calc(100% + 5px);
-		right: 0;
-		left: 0;
-		z-index: 6;
-		max-height: 272px;
-		overflow-y: auto;
-		overscroll-behavior: contain;
-		padding: 4px;
-		border: 1px solid var(--color-line);
-		border-radius: 8px;
-		background: var(--color-paper);
-		box-shadow:
-			0 16px 32px -26px rgb(29 29 29 / 0.3),
-			0 6px 14px -12px rgb(29 29 29 / 0.12);
-	}
-
-	.rail-search-result {
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr) auto;
-		align-items: baseline;
-		gap: 7px;
-		width: 100%;
-		padding: 7px;
-		border: 0;
-		border-radius: 5px;
-		background: transparent;
-		color: var(--color-ink);
-		font-family: inherit;
-		text-align: left;
-		cursor: pointer;
-	}
-
-	.rail-search-result:focus-visible {
-		outline: 2px solid var(--color-brand-strong);
-		outline-offset: -2px;
-	}
-
-	.rail-search-number {
-		color: var(--color-quiet);
-		font-family: var(--font-mono);
-		font-size: 10px;
-		font-variant-numeric: tabular-nums;
-	}
-
-	.rail-search-title {
 		overflow: hidden;
+		color: var(--color-quiet);
 		font-size: 12px;
-		line-height: 1.35;
+		line-height: 1.3;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		transition: color 130ms ease;
 	}
 
-	.rail-search-state {
+	.rail-search-kbd {
+		flex: none;
+		padding: 2px 4px;
+		border: 1px solid var(--color-chip-line);
+		border-radius: 4px;
+		background: var(--color-chip);
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
-		font-size: 8.5px;
-		letter-spacing: 0.04em;
-		text-transform: uppercase;
-	}
-
-	.rail-search-empty {
-		margin: 0;
-		padding: 9px 7px;
-		color: var(--color-quiet);
-		font-size: 11px;
-		line-height: 1.4;
+		font-size: 9px;
+		line-height: 1;
+		letter-spacing: -0.01em;
+		white-space: nowrap;
 	}
 
 	.rail-group {
@@ -2293,13 +2199,14 @@
 			opacity: 1;
 		}
 
-		.rail-search-clear:hover {
-			background: var(--color-chip);
-			color: var(--color-ink);
+		.rail-search-field:hover {
+			border-color: var(--color-chip-line);
+			background: color-mix(in oklab, var(--color-canvas) 35%, var(--color-paper));
 		}
 
-		.rail-search-result:hover {
-			background: color-mix(in oklab, var(--color-chip) 72%, transparent);
+		.rail-search-field:hover .rail-search-icon,
+		.rail-search-field:hover .rail-search-label {
+			color: var(--color-ink);
 		}
 
 		.menu-close:hover,
@@ -2341,19 +2248,8 @@
 			height: 44px;
 		}
 
-		.rail-search-input {
-			font-size: 16px;
-		}
-
-		.rail-search-clear {
-			width: 44px;
-			height: 44px;
-			margin-right: -8px;
-		}
-
-		.rail-search-result {
-			min-height: 44px;
-			align-items: center;
+		.rail-search-kbd {
+			display: none;
 		}
 
 		.menu-option {
@@ -2542,12 +2438,6 @@
 			padding-top: 10px;
 		}
 
-		.rail-search-results {
-			position: static;
-			margin-top: 4px;
-			max-height: 220px;
-		}
-
 		.rail-mobile-extras {
 			display: flex;
 			margin-top: 10px;
@@ -2565,8 +2455,7 @@
 	}
 
 	@media (prefers-contrast: more) {
-		.rail,
-		.rail-search-results {
+		.rail {
 			border-color: var(--color-muted);
 		}
 
@@ -2588,7 +2477,6 @@
 		.rail-switch > span,
 		.rail-dot,
 		.rail-search-field,
-		.rail-search-result,
 		.rail-search-trigger,
 		.rail-section,
 		.rail-sections,
@@ -2696,22 +2584,26 @@
 		background: rgb(255 253 250 / 0.06);
 	}
 
-	.rail-search-field:focus-within {
-		border-color: rgb(169 183 255 / 0.55);
-		background: rgb(255 253 250 / 0.09);
-		box-shadow: 0 0 0 3px rgb(71 91 255 / 0.22);
+	.rail-search-field:focus-visible {
+		outline-color: #aab5ff;
 	}
 
-	.rail-search-icon,
-	.rail-search-clear {
-		color: #8f8f8f;
-	}
-
-	.rail-search-input {
+	.rail-search-field:focus-visible .rail-search-icon,
+	.rail-search-field:focus-visible .rail-search-label {
 		color: var(--color-paper);
 	}
 
-	.rail-search-input::placeholder {
+	.rail-search-icon {
+		color: #8f8f8f;
+	}
+
+	.rail-search-label {
+		color: #8f8f8f;
+	}
+
+	.rail-search-kbd {
+		border-color: rgb(255 253 250 / 0.14);
+		background: rgb(255 253 250 / 0.06);
 		color: #8f8f8f;
 	}
 
@@ -2809,8 +2701,13 @@
 			color: var(--color-paper);
 		}
 
-		.rail-search-clear:hover {
-			background: rgb(255 253 250 / 0.1);
+		.rail-search-field:hover {
+			border-color: transparent;
+			background: rgb(255 253 250 / 0.09);
+		}
+
+		.rail-search-field:hover .rail-search-icon,
+		.rail-search-field:hover .rail-search-label {
 			color: var(--color-paper);
 		}
 
