@@ -79,9 +79,11 @@
 	let drawerIssue = $state<IssueRecord | null>(null);
 	let drawerOpen = $state(false);
 	let layoutRevision = $state(0);
-	let canvas = $state<{ fitView: () => void; focusIssue: (issueNumber: number) => void } | null>(
-		null
-	);
+	let canvas = $state<{
+		fitView: () => void;
+		focusIssue: (issueNumber: number) => void;
+		selectIssue: (issueNumber: number) => void;
+	} | null>(null);
 
 	let options = $derived(
 		data ? filterOptions(data) : { milestones: [], assignees: [], iterations: [] }
@@ -368,6 +370,7 @@
 
 	function selectFromSearch(issueNumber: number): void {
 		handleIssueClick(issueNumber);
+		canvas?.selectIssue(issueNumber);
 		canvas?.focusIssue(issueNumber);
 	}
 

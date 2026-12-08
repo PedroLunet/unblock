@@ -223,6 +223,19 @@
 		return 1 - (1 - t) ** 3;
 	}
 
+	/**
+	 * Mirror a search selection into Svelte Flow's own selection so the opened
+	 * issue shows the same ring a clicked card would. The previous card is
+	 * deselected in the same pass, keeping the ring on the current drawer.
+	 */
+	export function selectIssue(issueNumber: number): void {
+		const target = `issue-${issueNumber}`;
+		for (const node of flow.getNodes()) {
+			const selected = node.id === target;
+			if (node.selected !== selected) flow.updateNode(node.id, { selected });
+		}
+	}
+
 	export function focusIssue(issueNumber: number): void {
 		const node = flow.getInternalNode(`issue-${issueNumber}`);
 		if (!node) return;
