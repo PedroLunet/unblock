@@ -41,10 +41,15 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		);
 	}
 
+	// Only a 401 from GitHub itself invalidates the stored token. Anything else
+	// (rate limits, proxy failures, network errors) keeps the session intact.
 	if (upstream.status === 401) {
 		clearSession(cookies);
 		return Response.json(
-			{ error: 'GitHub session expired' },
+			{
+				error: 'GitHub revoked this authorization',
+				reason: 'revoked'
+			},
 			{ status: 401, headers: { 'cache-control': 'no-store' } }
 		);
 	}
