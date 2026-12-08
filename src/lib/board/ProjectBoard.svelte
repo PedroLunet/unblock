@@ -198,12 +198,12 @@
 	// ResizeObserver drives these classes instead of CSS container queries:
 	// WebKit recalculates every descendant's styles on each container width
 	// change, which made dragging the split gutter crawl on large boards.
-	let chromeCompact = $state(false);
 	let chromeTight = $state(false);
 	let chromeCondensed = $state(false);
-	let lastCompact = false;
+	let chromeNarrow = $state(false);
 	let lastTight = false;
 	let lastCondensed = false;
+	let lastNarrow = false;
 	/** Selection plus active view: both changes should bring the card back. */
 	let revealKey = $derived(`${focusedIssueNumber ?? ''}:${board?.activeView.number ?? ''}`);
 	let lastRevealKey = '';
@@ -212,13 +212,9 @@
 		const root = boardRoot;
 		if (!root || typeof ResizeObserver === 'undefined') return;
 		const apply = (width: number): void => {
-			const compact = width <= 960;
 			const tight = width <= 700;
 			const condensed = width <= 1180;
-			if (compact !== lastCompact) {
-				lastCompact = compact;
-				chromeCompact = compact;
-			}
+			const narrow = width <= 480;
 			if (tight !== lastTight) {
 				lastTight = tight;
 				chromeTight = tight;
@@ -226,6 +222,10 @@
 			if (condensed !== lastCondensed) {
 				lastCondensed = condensed;
 				chromeCondensed = condensed;
+			}
+			if (narrow !== lastNarrow) {
+				lastNarrow = narrow;
+				chromeNarrow = narrow;
 			}
 		};
 		const width = root.clientWidth;
@@ -922,9 +922,9 @@
 
 <div
 	class="project-board"
-	class:is-compact={chromeCompact}
 	class:is-tight={chromeTight}
 	class:is-condensed={chromeCondensed}
+	class:is-narrow={chromeNarrow}
 	bind:this={boardRoot}
 >
 	{#if sessionLoading && !board}
@@ -1074,105 +1074,6 @@
 				</div>
 			</div>
 
-			<nav class="view-tabs" bind:this={tabsEl} aria-label="Project views">
-				{#each board.views as view (view.id)}
-					<button
-						type="button"
-						class="view-tab"
-						class:is-active={selectedViewNumber === view.number}
-						class:is-pending={isViewSwitching && activeViewNumber === view.number}
-						class:is-dragging-tab={tabDrag?.view.number === view.number}
-						aria-pressed={selectedViewNumber === view.number}
-						aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
-						data-view-tab={view.number}
-						title={`${view.name} · drag or Alt+←/→ to reorder (saved in this browser)`}
-						onpointerenter={(event) => {
-							if (event.pointerType !== 'touch') scheduleViewPrefetch(view);
-						}}
-						onpointerdown={(event) => startTabPointer(event, view)}
-						onkeydown={(event) => handleTabKeydown(event, view)}
-						onfocus={() => scheduleViewPrefetch(view)}
-						onclick={() => {
-							cancelViewPrefetch();
-							if (suppressTabClick || tabDrag) return;
-							onviewchange(view.number);
-						}}
-					>
-						<Icon name={viewIcon(view.layout)} size={12} />
-						<span>{view.name}</span>
-					</button>
-				{/each}
-				{#if tabInsertX !== null && tabDrag}
-					<span class="view-insert" style={`left: ${tabInsertX}px`} aria-hidden="true"></span>
-				{/if}
-				<a
-					class="view-add"
-					href={board.url}
-					target="_blank"
-					rel="external noreferrer"
-					title="Create a view on GitHub"
-					aria-label="Create a view on GitHub"
-				>
-					<Icon name="plus" size={13} />
-				</a>
-				{#if tabIndicatorReady}
-					<span
-						class="view-tab-indicator"
-						style={`transform: translateX(${tabIndicatorX}px); width: ${tabIndicatorWidth}px;`}
-						aria-hidden="true"
-					></span>
-				{/if}
-			</nav>
-
-			<div class="view-toolbar">
-				<div class="view-toolbar-meta">
-					{#if board.activeView.filter}
-						<span class="view-filter" title={board.activeView.filter}>
-							<Icon name="search" size={11} />
-							<span>{board.activeView.filter}</span>
-						</span>
-					{/if}
-					{#if !board.filterApplied}
-						<span class="view-warning" title={board.filterWarning ?? undefined}>
-							<Icon name="alert" size={11} />
-							Filter not applied
-						</span>
-					{/if}
-					{#if board.stale}
-						<span
-							class="view-hidden"
-							title="GitHub could not be reached. Showing the last saved copy of this view."
-						>
-							<Icon name="info" size={11} />
-							Saved copy
-						</span>
-					{/if}
-					{#if hiddenItems > 0}
-						<span class="view-hidden" title={hiddenCopy}>
-							<Icon name="info" size={11} />
-							{hiddenItems} hidden
-						</span>
-					{/if}
-					{#if !focusedInView && focusedIssueNumber !== null && !isViewSwitching && !loading}
-						<span
-							class="view-hidden"
-							title="The issue in focus on the graph is not part of this GitHub view."
-						>
-							<Icon name="info" size={11} />
-							#{focusedIssueNumber} not in this view
-						</span>
-					{/if}
-				</div>
-				<span
-					class="view-count"
-					title={groupField ? `Grouped by ${groupField.name}` : 'Items in this view'}
-				>
-					<span class="view-count-number">{visibleCount}</span>
-					{#if issueTotal > visibleCount}<span class="view-total">of {issueTotal}</span>{/if}
-					items
-				</span>
-			</div>
-
 			<div class="project-actions">
 				{#if projects.length > 1}
 					<label class="project-switch">
@@ -1217,6 +1118,107 @@
 						New issue
 					</button>
 				{/if}
+			</div>
+
+			<div class="header-bottom">
+				<nav class="view-tabs" bind:this={tabsEl} aria-label="Project views">
+					{#each board.views as view (view.id)}
+						<button
+							type="button"
+							class="view-tab"
+							class:is-active={selectedViewNumber === view.number}
+							class:is-pending={isViewSwitching && activeViewNumber === view.number}
+							class:is-dragging-tab={tabDrag?.view.number === view.number}
+							aria-pressed={selectedViewNumber === view.number}
+							aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
+							data-view-tab={view.number}
+							title={`${view.name} · drag or Alt+←/→ to reorder (saved in this browser)`}
+							onpointerenter={(event) => {
+								if (event.pointerType !== 'touch') scheduleViewPrefetch(view);
+							}}
+							onpointerdown={(event) => startTabPointer(event, view)}
+							onkeydown={(event) => handleTabKeydown(event, view)}
+							onfocus={() => scheduleViewPrefetch(view)}
+							onclick={() => {
+								cancelViewPrefetch();
+								if (suppressTabClick || tabDrag) return;
+								onviewchange(view.number);
+							}}
+						>
+							<Icon name={viewIcon(view.layout)} size={12} />
+							<span>{view.name}</span>
+						</button>
+					{/each}
+					{#if tabInsertX !== null && tabDrag}
+						<span class="view-insert" style={`left: ${tabInsertX}px`} aria-hidden="true"></span>
+					{/if}
+					<a
+						class="view-add"
+						href={board.url}
+						target="_blank"
+						rel="external noreferrer"
+						title="Create a view on GitHub"
+						aria-label="Create a view on GitHub"
+					>
+						<Icon name="plus" size={13} />
+					</a>
+					{#if tabIndicatorReady}
+						<span
+							class="view-tab-indicator"
+							style={`transform: translateX(${tabIndicatorX}px); width: ${tabIndicatorWidth}px;`}
+							aria-hidden="true"
+						></span>
+					{/if}
+				</nav>
+
+				<div class="view-toolbar">
+					<div class="view-toolbar-meta">
+						{#if board.activeView.filter}
+							<span class="view-filter" title={board.activeView.filter}>
+								<Icon name="search" size={11} />
+								<span>{board.activeView.filter}</span>
+							</span>
+						{/if}
+						{#if !board.filterApplied}
+							<span class="view-warning" title={board.filterWarning ?? undefined}>
+								<Icon name="alert" size={11} />
+								Filter not applied
+							</span>
+						{/if}
+						{#if board.stale}
+							<span
+								class="view-hidden"
+								title="GitHub could not be reached. Showing the last saved copy of this view."
+							>
+								<Icon name="info" size={11} />
+								Saved copy
+							</span>
+						{/if}
+						{#if hiddenItems > 0}
+							<span class="view-hidden" title={hiddenCopy}>
+								<Icon name="info" size={11} />
+								{hiddenItems} hidden
+							</span>
+						{/if}
+						{#if !focusedInView && focusedIssueNumber !== null && !isViewSwitching && !loading}
+							<span
+								class="view-hidden"
+								title="The issue in focus on the graph is not part of this GitHub view."
+							>
+								<Icon name="info" size={11} />
+								#{focusedIssueNumber} not in this view
+							</span>
+						{/if}
+					</div>
+					<span
+						class="view-count"
+						title={groupField ? `Grouped by ${groupField.name}` : 'Items in this view'}
+					>
+						<span class="view-count-number">{visibleCount}</span>
+						{#if issueTotal > visibleCount}<span class="view-total">of {issueTotal}</span>{/if}
+						items
+					</span>
+				</div>
 			</div>
 
 			{#if isViewSwitching || revalidating}
@@ -1429,6 +1431,7 @@
 <style>
 	.project-board {
 		position: relative;
+		--board-inset: 15px;
 		display: flex;
 		height: 100%;
 		flex-direction: column;
@@ -1614,12 +1617,22 @@
 	.project-header {
 		position: relative;
 		display: grid;
-		grid-template-columns: minmax(0, max-content) minmax(0, 1fr) max-content max-content;
-		grid-template-areas: 'identity tabs toolbar actions';
+		grid-template-columns: minmax(0, 1fr) max-content;
+		grid-template-areas:
+			'identity actions'
+			'views views';
 		flex: none;
 		align-items: center;
-		gap: 4px 14px;
-		padding: 9px 20px 5px;
+		gap: 2px 14px;
+		padding: 13px var(--board-inset) 5px;
+	}
+
+	.header-bottom {
+		display: flex;
+		grid-area: views;
+		min-width: 0;
+		align-items: center;
+		gap: 10px;
 	}
 
 	.project-identity {
@@ -1634,6 +1647,7 @@
 		min-width: 0;
 		align-items: center;
 		gap: 6px;
+		overflow: hidden;
 	}
 
 	/* The same 6px brand tick that labels a chain frame on the graph. */
@@ -1724,7 +1738,6 @@
 		justify-self: end;
 		gap: 2px;
 	}
-
 	.project-switch {
 		display: flex;
 		margin-right: 4px;
@@ -1733,14 +1746,12 @@
 	.view-tabs {
 		position: relative;
 		display: flex;
-		grid-area: tabs;
-		width: max-content;
-		max-width: 100%;
 		min-width: 0;
+		max-width: 100%;
+		flex: 1 1 auto;
 		align-items: center;
-		justify-self: start;
 		gap: 1px;
-		padding: 0 0 0 8px;
+		padding: 0;
 		overflow-x: auto;
 		scrollbar-width: none;
 	}
@@ -1902,10 +1913,10 @@
 
 	.view-toolbar {
 		display: flex;
-		grid-area: toolbar;
+		flex: 0 1 auto;
 		min-width: 0;
 		align-items: center;
-		justify-self: start;
+		margin-left: auto;
 		gap: 10px;
 	}
 
@@ -1988,9 +1999,9 @@
 
 	.view-progress {
 		position: absolute;
-		right: 20px;
+		right: var(--board-inset);
 		bottom: 0;
-		left: 20px;
+		left: var(--board-inset);
 		z-index: 4;
 		height: 1.5px;
 		overflow: hidden;
@@ -2124,7 +2135,7 @@
 	}
 
 	.board-note {
-		margin: 8px 20px 0;
+		margin: 8px var(--board-inset) 0;
 		padding: 6px 12px;
 		border: 1px solid color-mix(in oklab, var(--color-line) 72%, transparent);
 		border-radius: 10px;
@@ -2198,14 +2209,14 @@
 		display: flex;
 		min-height: 0;
 		flex: 1;
-		padding: 0 20px;
+		padding: 0 var(--board-inset);
 	}
 
 	.view-sheet {
 		display: flex;
 		min-height: 0;
 		flex: 1;
-		margin: 4px 20px 16px;
+		margin: 4px var(--board-inset) 16px;
 		overflow: hidden;
 		border: 1px solid color-mix(in oklab, var(--color-warm) 88%, white);
 		border-radius: 16px;
@@ -2218,8 +2229,8 @@
 		min-height: 0;
 		flex: 1;
 		align-items: stretch;
-		gap: 18px;
-		padding: 4px 0 18px;
+		gap: 16px;
+		padding: 4px 0 16px;
 		overflow-x: auto;
 		overflow-y: hidden;
 		overscroll-behavior-x: contain;
@@ -2253,10 +2264,11 @@
 
 	.column-head {
 		display: flex;
-		min-height: 38px;
+		height: 36px;
+		min-height: 36px;
 		align-items: center;
-		gap: 7px;
-		padding: 10px 14px 8px;
+		gap: 8px;
+		padding: 0 14px;
 	}
 
 	.column-dot {
@@ -2272,7 +2284,7 @@
 		color: var(--color-quiet);
 		font-size: 11px;
 		font-weight: 600;
-		letter-spacing: 0.005em;
+		letter-spacing: 0.01em;
 		line-height: 1.3;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -2428,48 +2440,17 @@
 		outline-offset: 2px;
 	}
 
-	/* Below a comfortable desktop canvas the chrome becomes two tidy lines:
-	   identity and actions, then the view strip. Same pieces, no wrapper.
-	   Widths are class-driven (see the ResizeObserver above); container queries
-	   made WebKit recalculate every card's style on every split-drag frame. */
-	.project-board.is-compact .project-header {
-		grid-template-columns: minmax(0, 1fr) max-content;
-		grid-template-areas:
-			'identity actions'
-			'tabs toolbar';
-		row-gap: 2px;
-	}
-
-	.project-board.is-compact .view-tabs {
-		justify-self: stretch;
-		padding-left: 0;
-	}
-
-	.project-board.is-compact .view-toolbar {
-		justify-self: end;
-	}
-
-	/* A split pane is often narrower than a phone. Tighten the edges and the
-	   columns so the board still reads as columns, not one tunnel. */
-	.project-board.is-tight .project-header {
-		padding: 7px 12px 3px;
-	}
-
-	.project-board.is-tight .board-scroll {
-		padding: 0 12px;
-	}
-
-	.project-board.is-tight .view-sheet {
-		margin: 2px 12px 12px;
-	}
-
-	.project-board.is-tight .board-columns {
-		gap: 12px;
-	}
-
-	.project-board.is-tight .view-count,
+	/* The board chrome has one stable two-line shape at every pane width:
+	   identity and actions, then the view strip and its meta. Resizing the split
+	   never moves the tabs or changes the header height. Widths are class-driven
+	   (see the ResizeObserver above); container queries made WebKit recalculate
+	   every card's style on every split-drag frame. */
 	.project-board.is-tight .view-hidden {
 		display: none;
+	}
+
+	.project-board.is-tight .view-filter {
+		max-width: 140px;
 	}
 
 	/* Grouping context is the first thing to go when the chrome gets tight;
@@ -2478,14 +2459,22 @@
 		display: none;
 	}
 
+	/* At the narrow end the project switch and row actions give the title back
+	   its room instead of letting the identity collapse to a number. */
+	.project-board.is-narrow .toolbar-select {
+		max-width: 130px;
+	}
+
+	.project-board.is-narrow .toolbar-primary {
+		gap: 0;
+		padding-inline: 9px;
+		font-size: 0;
+	}
+
 	@media (max-width: 767px), (max-height: 540px) {
 		.project-header {
-			gap: 2px 8px;
-			padding: 7px 10px 3px;
-		}
-
-		.project-actions {
-			width: auto;
+			gap: 2px 10px;
+			padding: 7px var(--board-inset) 3px;
 		}
 
 		.project-title {
@@ -2512,12 +2501,8 @@
 			font-size: 12px;
 		}
 
-		.view-toolbar {
-			padding-left: 4px;
-		}
-
-		.view-count,
-		.view-hidden {
+		/* Match the graph legend, which steps aside on the same breakpoint. */
+		.view-count {
 			display: none;
 		}
 
@@ -2536,27 +2521,18 @@
 			height: 36px;
 		}
 
-		.board-scroll {
-			padding: 0 10px;
-		}
-
 		.view-sheet {
-			margin: 2px 10px 12px;
+			margin: 2px var(--board-inset) 12px;
 			border-radius: 14px;
 		}
 
-		.board-columns {
-			gap: 14px;
-			padding: 0 0 14px;
-		}
-
 		.board-column {
-			width: min(312px, calc(100vw - 28px));
-			min-width: min(312px, calc(100vw - 28px));
+			width: min(312px, calc(100vw - 2 * var(--board-inset)));
+			min-width: min(312px, calc(100vw - 2 * var(--board-inset)));
 		}
 
 		.board-note {
-			margin: 8px 10px 0;
+			margin: 8px var(--board-inset) 0;
 			padding-inline: 10px;
 		}
 	}
