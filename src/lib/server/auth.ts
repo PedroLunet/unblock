@@ -4,6 +4,12 @@ import type { Cookies } from '@sveltejs/kit';
 export const SESSION_COOKIE = 'unblock_session';
 export const OAUTH_STATE_COOKIE = 'unblock_oauth';
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
+/**
+ * Extend the session at most once a day while it is in use. The 30-day limit
+ * then applies to idle sessions instead of forcing a sign-in every 30 days
+ * regardless of activity.
+ */
+const SESSION_RENEW_AFTER_SECONDS = 60 * 60 * 24;
 const OAUTH_STATE_MAX_AGE_SECONDS = 60 * 10;
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -157,7 +163,13 @@ export async function readSession(cookies: Cookies): Promise<Session | null> {
 	if (!raw) return null;
 	const session = await openSession(raw, config.sessionSecret);
 	if (!session) return null;
-	if (Date.now() - session.issuedAt > SESSION_MAX_AGE_SECONDS * 1000) return null;
+	const age = Date.now() - session.issuedAt;
+	if (age > SESSION_MAX_AGE_SECONDS * 1000) return null;
+	if (age > SESSION_RENEW_AFTER_SECONDS * 1000) {
+		// Slide the expiry window on use. Renewal is throttled to once a day so
+		// normal API traffic does not rewrite the cookie on every request.
+		await writeSession(cookies, publicUser(session), session.token);
+	}
 	return session;
 }
 
