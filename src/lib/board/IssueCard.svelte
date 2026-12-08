@@ -106,13 +106,16 @@
 		return 'bg-quiet';
 	}
 
-	function hasReviewRequest(pr: LinkedPR): boolean {
-		return pr.state === 'open' && pr.reviewRequested === true;
+	function reviewCue(pr: LinkedPR): string | null {
+		if (pr.state !== 'open') return null;
+		if (pr.changesRequested === true) return 'changes requested';
+		if (pr.reviewRequested === true) return 'review requested';
+		return null;
 	}
 
 	function prTitle(pr: LinkedPR): string {
-		const review = hasReviewRequest(pr) ? ' — review requested' : '';
-		return `${prStatus(pr).toUpperCase()} PR #${pr.number}${pr.author ? ` by @${pr.author}` : ''} — ${pr.title}${review}`;
+		const cue = reviewCue(pr);
+		return `${prStatus(pr).toUpperCase()} PR #${pr.number}${pr.author ? ` by @${pr.author}` : ''} — ${pr.title}${cue ? ` — ${cue}` : ''}`;
 	}
 
 	function hideBrokenAvatar(event: Event): void {
@@ -321,12 +324,13 @@
 	>
 		<div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
 			{#each linkedPRs as pr (pr.number)}
-				<span class="pr-chip" class:pr-chip-review={hasReviewRequest(pr)} title={prTitle(pr)}>
+				{@const cue = reviewCue(pr)}
+				<span class="pr-chip" class:pr-chip-review={cue !== null} title={prTitle(pr)}>
 					<span class="h-1.5 w-1.5 shrink-0 rounded-full {prDotClass(pr)}" aria-hidden="true"
 					></span>
 					<span class="sr-only">{prStatus(pr)} PR</span>
-					{#if hasReviewRequest(pr)}
-						<span class="sr-only">review requested</span>
+					{#if cue}
+						<span class="sr-only">{cue}</span>
 					{/if}
 					<span class="font-mono text-[9.5px] font-medium text-muted tabular-nums">
 						#{pr.number}
@@ -580,10 +584,10 @@
 		white-space: nowrap;
 	}
 
-	/* Pending review request: a warm ring inside the chip's own box. The
-	   tooltip and screen-reader text repeat the cue, so colour is not the
-	   only signal. An inset ring is used because the footer row clips
-	   anything painted outside the chip. */
+	/* Review attention (pending request or changes requested): a warm ring
+	   inside the chip's own box. The tooltip and screen-reader text repeat
+	   the cue, so colour is not the only signal. An inset ring is used
+	   because the footer row clips anything painted outside the chip. */
 	.pr-chip-review {
 		border-color: color-mix(in oklab, var(--color-industrial) 50%, var(--color-chip-line));
 		background: color-mix(in oklab, var(--color-industrial) 7%, var(--color-chip));

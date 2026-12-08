@@ -395,6 +395,9 @@
 										{#if pr.reviewRequested === true}
 											<span class="text-neutral-500"> (review requested)</span>
 										{/if}
+										{#if pr.changesRequested === true}
+											<span class="text-neutral-500"> (changes requested)</span>
+										{/if}
 									</span>
 								{/each}
 							{/if}
