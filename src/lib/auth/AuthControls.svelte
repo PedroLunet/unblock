@@ -144,6 +144,13 @@
 			<Ring size={12} />
 			Checking GitHub session…
 		</p>
+	{:else if session.error}
+		<p class="auth-error" role="alert">
+			Couldn't check your GitHub session. Check your connection and try again.
+		</p>
+		<button type="button" class="auth-signout" onclick={() => void session.ensure(true)}>
+			Retry
+		</button>
 	{:else if !session.configured}
 		{#if showUnavailable}
 			<p class="auth-status">GitHub sign-in is not configured on this deployment.</p>

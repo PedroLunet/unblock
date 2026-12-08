@@ -182,7 +182,7 @@
 			<img src={mark} alt="" width="20" height="20" />
 			<span>unblock</span>
 		</a>
-		{#if session.loading || session.configured || session.user}
+		{#if session.loading || session.configured || session.user || session.error}
 			<button
 				type="button"
 				class="account"

@@ -13,10 +13,20 @@ export interface SessionInfo {
 	user: SessionUser | null;
 }
 
+/** Retry a failed session check briefly before treating the app as offline. */
+const LOAD_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 400;
+
+function delay(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 class SessionStore {
 	configured = $state(false);
 	user = $state<SessionUser | null>(null);
 	loading = $state(true);
+	/** True when the last check failed; distinct from a successful "signed out" response. */
+	error = $state(false);
 	#pending: Promise<SessionInfo> | null = null;
 
 	/** Fetch the session once; later calls reuse the result (or a forced refresh). */
@@ -27,25 +37,38 @@ class SessionStore {
 
 	async #load(): Promise<SessionInfo> {
 		this.loading = true;
+		this.error = false;
 		try {
-			const response = await fetch('/api/session', {
-				headers: { Accept: 'application/json' },
-				credentials: 'same-origin'
-			});
-			if (!response.ok) throw new Error(`Session request failed (${response.status})`);
-			const info = await response.json<SessionInfo>();
-			this.configured = info.configured === true;
-			this.user = info.user ?? null;
-			return { configured: this.configured, user: this.user };
+			for (let attempt = 1; ; attempt++) {
+				try {
+					return await this.#fetchSession();
+				} catch (error) {
+					if (attempt >= LOAD_ATTEMPTS) throw error;
+					await delay(RETRY_DELAY_MS * attempt);
+				}
+			}
 		} catch {
-			this.configured = false;
-			this.user = null;
-			// Allow a later ensure() to retry after a transient failure.
+			// A failed request is not a sign-out: keep the last known identity so
+			// a blip cannot flip the whole UI to signed out.
+			this.error = true;
+			// Allow a later ensure() to retry after the failure.
 			this.#pending = null;
-			return { configured: false, user: null };
+			return { configured: this.configured, user: this.user };
 		} finally {
 			this.loading = false;
 		}
+	}
+
+	async #fetchSession(): Promise<SessionInfo> {
+		const response = await fetch('/api/session', {
+			headers: { Accept: 'application/json' },
+			credentials: 'same-origin'
+		});
+		if (!response.ok) throw new Error(`Session request failed (${response.status})`);
+		const info = await response.json<SessionInfo>();
+		this.configured = info.configured === true;
+		this.user = info.user ?? null;
+		return { configured: this.configured, user: this.user };
 	}
 
 	async refresh(): Promise<SessionInfo> {
@@ -61,6 +84,7 @@ class SessionStore {
 			});
 		} finally {
 			this.user = null;
+			this.error = false;
 			clearRepoCache();
 			recents.clear();
 			this.#pending = Promise.resolve({ configured: this.configured, user: null });
