@@ -1,14 +1,33 @@
-import { clearSession, readSession } from '#lib/server/auth.ts';
+import {
+	clearSession,
+	publicUser,
+	readSessionWithSharedToken,
+	readSharedGitHubToken,
+	writeSession
+} from '#lib/server/auth.ts';
 import type { RequestHandler } from './$types';
 
 const GITHUB_GRAPHQL = 'https://api.github.com/graphql';
+
+function postToGitHub(token: string, body: string): Promise<Response> {
+	return fetch(GITHUB_GRAPHQL, {
+		method: 'POST',
+		headers: {
+			Accept: 'application/json',
+			Authorization: `Bearer ${token}`,
+			'Content-Type': 'application/json',
+			'User-Agent': 'unblock'
+		},
+		body
+	});
+}
 
 /**
  * Same-origin GraphQL proxy: the GitHub token stays in the encrypted session
  * cookie and is never exposed to browser JavaScript.
  */
 export const POST: RequestHandler = async ({ request, cookies }) => {
-	const session = await readSession(cookies);
+	const session = await readSessionWithSharedToken(cookies);
 	if (!session) {
 		return Response.json(
 			{ error: 'Not signed in' },
@@ -24,16 +43,23 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	const body = await request.text();
 	let upstream: Response;
 	try {
-		upstream = await fetch(GITHUB_GRAPHQL, {
-			method: 'POST',
-			headers: {
-				Accept: 'application/json',
-				Authorization: `Bearer ${session.token}`,
-				'Content-Type': 'application/json',
-				'User-Agent': 'unblock'
-			},
-			body
-		});
+		upstream = await postToGitHub(session.token, body);
+		if (upstream.status === 401) {
+			// KV is eventually consistent: this request may have used a token
+			// that a sign-in on another device just replaced. Re-read the shared
+			// copy and retry once before signing this device out.
+			const shared = await readSharedGitHubToken(session.login);
+			if (shared && shared.token !== session.token) {
+				upstream = await postToGitHub(shared.token, body);
+				if (upstream.status !== 401) {
+					await writeSession(
+						cookies,
+						{ ...publicUser(session), scopes: shared.scopes },
+						shared.token
+					);
+				}
+			}
+		}
 	} catch {
 		return Response.json(
 			{ error: 'Could not reach GitHub' },

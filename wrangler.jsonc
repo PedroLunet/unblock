@@ -12,5 +12,11 @@
 	"preview_urls": true,
 	"vars": {
 		"GITHUB_CLIENT_ID": "Ov23likmeH6vctgjs4PX"
-	}
+	},
+	"kv_namespaces": [
+		{
+			"binding": "SESSION_TOKENS",
+			"id": "38eba56fb2054d88924d646839c771d5"
+		}
+	]
 }

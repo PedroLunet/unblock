@@ -44,7 +44,8 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 				avatarUrl: user.avatarUrl,
 				scopes: user.scopes ?? token.scopes
 			},
-			token.token
+			token.token,
+			{ share: true }
 		);
 	} catch (error) {
 		console.error('GitHub sign-in failed', error);

@@ -1,5 +1,6 @@
 import { GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, SESSION_SECRET } from '$app/env/private';
 import type { Cookies } from '@sveltejs/kit';
+import { env } from 'cloudflare:workers';
 
 export const SESSION_COOKIE = 'unblock_session';
 export const OAUTH_STATE_COOKIE = 'unblock_oauth';
@@ -11,6 +12,9 @@ export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
  */
 const SESSION_RENEW_AFTER_SECONDS = 60 * 60 * 24;
 const OAUTH_STATE_MAX_AGE_SECONDS = 60 * 10;
+/** Shared tokens outlive the longest valid session cookie. */
+const SHARED_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 90;
+const SHARED_TOKEN_PREFIX = 'github-token:';
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const GITHUB_API_USER_URL = 'https://api.github.com/user';
@@ -26,6 +30,13 @@ export interface SessionUser {
 export interface Session extends SessionUser {
 	token: string;
 	issuedAt: number;
+}
+
+/** The most recent GitHub token for a user, shared by all of their devices. */
+export interface SharedToken {
+	token: string;
+	scopes: string[];
+	updatedAt: number;
 }
 
 export interface OAuthState {
@@ -173,14 +184,111 @@ export async function readSession(cookies: Cookies): Promise<Session | null> {
 	return session;
 }
 
+/** --- shared GitHub token (optional KV binding) --- */
+
+function tokenStore(): KVNamespace | null {
+	try {
+		return env.SESSION_TOKENS ?? null;
+	} catch {
+		// `cloudflare:workers` is unavailable outside the Workers runtime.
+		return null;
+	}
+}
+
+function sharedTokenKey(login: string): string {
+	return `${SHARED_TOKEN_PREFIX}${login.toLowerCase()}`;
+}
+
+function isSharedToken(value: unknown): value is SharedToken {
+	if (typeof value !== 'object' || value === null) return false;
+	const token = value as Partial<SharedToken>;
+	return (
+		typeof token.token === 'string' &&
+		token.token.length > 0 &&
+		Array.isArray(token.scopes) &&
+		token.scopes.every((scope) => typeof scope === 'string')
+	);
+}
+
+/**
+ * Read the most recent token for a GitHub user. The KV binding is optional:
+ * without it, each device keeps using the token sealed in its own cookie.
+ */
+export async function readSharedGitHubToken(login: string): Promise<SharedToken | null> {
+	const store = tokenStore();
+	if (!store) return null;
+	try {
+		const value: unknown = await store.get(sharedTokenKey(login), 'json');
+		return isSharedToken(value) ? value : null;
+	} catch (error) {
+		console.error('Could not read the shared GitHub token', error);
+		return null;
+	}
+}
+
+async function writeSharedGitHubToken(
+	login: string,
+	token: string,
+	scopes: string[]
+): Promise<void> {
+	const store = tokenStore();
+	if (!store) return;
+	const value: SharedToken = { token, scopes, updatedAt: Date.now() };
+	try {
+		await store.put(sharedTokenKey(login), JSON.stringify(value), {
+			expirationTtl: SHARED_TOKEN_TTL_SECONDS
+		});
+	} catch (error) {
+		// The cookie still carries the token, so sign-in must not fail here.
+		console.error('Could not persist the shared GitHub token', error);
+	}
+}
+
+/**
+ * Resolve the session and prefer the token most recently written by any
+ * device. GitHub can invalidate an older OAuth token when the app is
+ * authorized on another device; the shared copy keeps the others signed in
+ * instead of turning every device into a 401.
+ */
+export async function readSessionWithSharedToken(cookies: Cookies): Promise<Session | null> {
+	const session = await readSession(cookies);
+	if (!session) return null;
+	const shared = await readSharedGitHubToken(session.login);
+	if (!shared) return session;
+
+	const scopesMatch =
+		shared.scopes.length === session.scopes.length &&
+		shared.scopes.every((scope) => session.scopes.includes(scope));
+	if (shared.token === session.token && scopesMatch) return session;
+
+	// Store the shared token in this device's cookie too, keeping the fallback
+	// in sync and refreshing the session.
+	await writeSession(
+		cookies,
+		{
+			login: session.login,
+			name: session.name,
+			avatarUrl: session.avatarUrl,
+			scopes: shared.scopes
+		},
+		shared.token
+	);
+	return { ...session, token: shared.token, scopes: shared.scopes };
+}
+
 export async function writeSession(
 	cookies: Cookies,
 	user: SessionUser,
-	token: string
+	token: string,
+	options: { share?: boolean } = {}
 ): Promise<void> {
 	const config = authConfig();
 	if (!config) throw new Error('GitHub sign-in is not configured');
 	const session: Session = { ...user, token, issuedAt: Date.now() };
+	// Only a fresh sign-in may replace the shared token. Cookie refreshes must
+	// not write back the locally cached copy: another device may already have
+	// stored a newer token, and KV reads can be stale for a short window.
+	if (options.share) await writeSharedGitHubToken(user.login, token, user.scopes);
 	const value = await sealSession(session, config.sessionSecret);
 	cookies.set(SESSION_COOKIE, value, {
 		path: '/',
