@@ -1,5 +1,5 @@
 import { resolve } from '$app/paths';
-import { GithubError } from './errors';
+import { GithubError, sessionFailureMessage } from './errors';
 import type { GitHubUser, IssueState, LabelInfo, MilestoneInfo } from './types';
 
 const GITHUB_GRAPHQL_PROXY = resolve('/api/github/graphql');
@@ -37,11 +37,7 @@ async function gqlOnce<T>(query: string, variables: Record<string, unknown>): Pr
 		throw new GithubError('network', `Could not reach GitHub: ${(err as Error).message}`);
 	}
 	if (res.status === 401) {
-		throw new GithubError(
-			'auth',
-			'Your GitHub session has expired. Sign in again to continue.',
-			401
-		);
+		throw new GithubError('auth', await sessionFailureMessage(res), 401);
 	}
 	if (res.status === 403 || res.status === 429) {
 		throw new GithubError(

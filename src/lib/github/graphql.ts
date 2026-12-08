@@ -1,5 +1,5 @@
 import { resolve } from '$app/paths';
-import { GithubError } from './errors';
+import { GithubError, sessionFailureMessage } from './errors';
 import type {
 	LinkedPR,
 	IssueRecord,
@@ -54,11 +54,7 @@ async function gql<T>(
 		throw new GithubError('network', `Could not reach GitHub: ${(err as Error).message}`);
 	}
 	if (res.status === 401) {
-		throw new GithubError(
-			'auth',
-			'Your GitHub session has expired. Sign in again to continue.',
-			401
-		);
+		throw new GithubError('auth', await sessionFailureMessage(res), 401);
 	}
 	if (res.status === 403 || res.status === 429) {
 		throw new GithubError(
