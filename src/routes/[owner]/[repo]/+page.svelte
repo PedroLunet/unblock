@@ -1951,15 +1951,6 @@
 		pointer-events: none;
 	}
 
-	/* Painting is the expensive part of a live resize on large boards, especially
-	   in WebKit. Content containment keeps the board's contents on their own
-	   layer so only the seam's edge is repainted. Fixed-position drag ghosts
-	   live in the board, so this is scoped to the drag: a card cannot be dragged
-	   while the gutter owns the pointer. */
-	.workspace.is-resizing .board-pane {
-		contain: content;
-	}
-
 	/* Below a comfortable two-pane width the split stacks: the graph stays on
 	   top, the board keeps its full width underneath. */
 	@media (max-width: 900px) {
@@ -2016,6 +2007,16 @@
 				transition-duration: 220ms;
 			}
 		}
+	}
+
+	/* Painting is the expensive part of a live resize on large boards, especially
+	   in WebKit. Content containment keeps the board's contents on their own
+	   layer so only the seam's edge is repainted. Fixed-position drag ghosts
+	   live in the board, so this is scoped to the drag: a card cannot be dragged
+	   while the gutter owns the pointer. It sits after the framed-pane rule so
+	   the drag wins over that block's layout containment. */
+	.workspace.is-resizing .board-pane {
+		contain: content;
 	}
 
 	@media (max-width: 767px), (max-height: 540px) {
