@@ -2232,6 +2232,7 @@
 	.board-columns {
 		--board-column-width: 312px;
 		--carousel-inset: max(8px, calc((100% - var(--board-column-width)) / 2));
+		--carousel-edge-fade: 52px;
 		position: relative;
 		display: flex;
 		width: 100%;
@@ -2248,6 +2249,22 @@
 		   perspective; the front column is flat, its neighbours fan away. */
 		perspective: 1600px;
 		perspective-origin: 50% 45%;
+		/* Let the edge columns disappear into the board instead of ending on a
+		   cut. The mask keeps the middle fully opaque. */
+		-webkit-mask-image: linear-gradient(
+			to right,
+			transparent 0,
+			#000 var(--carousel-edge-fade),
+			#000 calc(100% - var(--carousel-edge-fade)),
+			transparent 100%
+		);
+		mask-image: linear-gradient(
+			to right,
+			transparent 0,
+			#000 var(--carousel-edge-fade),
+			#000 calc(100% - var(--carousel-edge-fade)),
+			transparent 100%
+		);
 	}
 
 	.board-columns.is-busy {
