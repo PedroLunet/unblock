@@ -16,6 +16,7 @@
 	} from '#lib/github';
 	import { Issue } from 'loadsv';
 	import Icon from '#lib/ui/Icon.svelte';
+	import { columnCarousel } from './column-carousel';
 	import CreateIssueDialog from './CreateIssueDialog.svelte';
 	import IssueCard from './IssueCard.svelte';
 	import LoadingState from './LoadingState.svelte';
@@ -252,9 +253,11 @@
 		if (!root) return;
 		const target = root.querySelector<HTMLElement>(`[data-issue-number="${number}"]`);
 		if (!target) return;
+		const inColumn = target.closest<HTMLElement>('.board-column') !== null;
 		target.scrollIntoView({
 			block: 'nearest',
-			inline: 'nearest',
+			// A board column should arrive front-and-centre in the carousel.
+			inline: inColumn ? 'center' : 'nearest',
 			behavior: motion.current ? 'auto' : 'smooth'
 		});
 	}
@@ -1295,6 +1298,7 @@
 					bind:this={columnsEl}
 					class="board-columns"
 					class:is-busy={refreshing || loading || isViewSwitching}
+					use:columnCarousel
 				>
 					{#each columns as column (column.key)}
 						<section
@@ -2224,17 +2228,24 @@
 	}
 
 	.board-columns {
+		--board-column-width: 312px;
+		--carousel-inset: max(8px, calc((100% - var(--board-column-width)) / 2));
+		position: relative;
 		display: flex;
 		width: 100%;
 		min-height: 0;
 		flex: 1;
 		align-items: stretch;
 		gap: 16px;
-		padding: 4px 0 16px;
+		padding: 4px var(--carousel-inset) 16px;
 		overflow-x: auto;
 		overflow-y: hidden;
 		overscroll-behavior-x: contain;
-		scroll-snap-type: x proximity;
+		scroll-snap-type: x mandatory;
+		/* Columns are rotated around their own centres into one shared
+		   perspective; the front column is flat, its neighbours fan away. */
+		perspective: 1600px;
+		perspective-origin: 50% 45%;
 	}
 
 	.board-columns.is-busy {
@@ -2243,18 +2254,28 @@
 	}
 
 	.board-column {
+		position: relative;
 		display: flex;
-		width: 312px;
-		min-width: 312px;
+		width: var(--board-column-width);
+		min-width: var(--board-column-width);
 		flex-direction: column;
 		min-height: 0;
 		border: 1px solid color-mix(in oklab, var(--color-warm) 88%, white);
 		border-radius: 16px;
 		background: color-mix(in oklab, var(--color-paper) 42%, transparent);
-		scroll-snap-align: start;
+		scroll-snap-align: center;
+		transform-origin: 50% 50%;
+		will-change: transform;
 		transition:
 			border-color 140ms ease-out,
 			background-color 140ms ease-out;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.board-column {
+			transform: none !important;
+			will-change: auto;
+		}
 	}
 
 	.board-column.is-over {
