@@ -561,13 +561,21 @@
 			}
 		}
 		if (!ghost || motion.current) {
-			if (cardDrag === drag) cardDrag = null;
+			if (cardDrag === drag) {
+				cardDrag = null;
+				document.documentElement.classList.remove('card-dragging');
+			}
 			return;
 		}
 		const current =
 			ghost.style.transform || `translate3d(${drag.liftX}px, ${drag.liftY}px, 0) scale(1.015)`;
 		const clear = (): void => {
-			if (cardDrag === drag) cardDrag = null;
+			if (cardDrag === drag) {
+				cardDrag = null;
+				// Keep snapping off until the ghost has landed, otherwise the
+				// board can snap away from the card while it is still flying.
+				document.documentElement.classList.remove('card-dragging');
+			}
 		};
 		if (typeof ghost.animate === 'function') {
 			const animation = ghost.animate(
@@ -594,7 +602,6 @@
 		const drag = cardDrag;
 		const targetKey = dragOverKey;
 		cleanupCardListeners();
-		document.documentElement.classList.remove('card-dragging');
 		cardPending = null;
 		dragOverKey = null;
 		if (!drag) return;
@@ -2270,6 +2277,11 @@
 	.board-columns.is-busy {
 		opacity: 0.85;
 		transition: opacity 160ms ease;
+	}
+
+	/* A card drag auto-scrolls this strip; snapping would fight the increments. */
+	:global(html.card-dragging) .board-columns {
+		scroll-snap-type: none;
 	}
 
 	.board-column {
