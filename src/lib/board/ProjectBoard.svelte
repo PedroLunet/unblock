@@ -1307,6 +1307,8 @@
 							data-column-key={column.key}
 							aria-label={`${column.name}, ${column.items.length} ${column.items.length === 1 ? 'issue' : 'issues'}`}
 						>
+							<span class="carousel-shade left" aria-hidden="true"></span>
+							<span class="carousel-shade right" aria-hidden="true"></span>
 							<header class="column-head">
 								<span class="column-dot" style={`--dot: ${column.color}`} aria-hidden="true"></span>
 								<span class="column-name">{column.name}</span>
@@ -2271,16 +2273,46 @@
 			background-color 140ms ease-out;
 	}
 
-	@media (prefers-reduced-motion: reduce) {
-		.board-column {
-			transform: none !important;
-			will-change: auto;
-		}
+	/* Depth shading: the edge turning away from the viewer darkens, while its
+	   inner edge stays clear. The action drives the side and strength. */
+	.carousel-shade {
+		position: absolute;
+		inset: 0;
+		z-index: 5;
+		border-radius: inherit;
+		pointer-events: none;
+		opacity: 0;
+	}
+
+	.carousel-shade.left {
+		background: linear-gradient(to left, transparent 0%, rgb(52 38 24 / 0.26) 100%);
+	}
+
+	.carousel-shade.right {
+		background: linear-gradient(to right, transparent 0%, rgb(52 38 24 / 0.26) 100%);
 	}
 
 	.board-column.is-over {
 		border-color: color-mix(in oklab, var(--color-brand) 55%, var(--color-warm));
 		background: color-mix(in oklab, var(--color-brand) 6%, var(--color-canvas));
+		/* A drop target should read at full strength even at the fan's edge. */
+		opacity: 1 !important;
+	}
+
+	.board-column.is-over .carousel-shade {
+		opacity: 0 !important;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.board-column {
+			opacity: 1 !important;
+			transform: none !important;
+			will-change: auto;
+		}
+
+		.carousel-shade {
+			display: none;
+		}
 	}
 
 	.column-head {
