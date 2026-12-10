@@ -27,6 +27,7 @@
 			createdAt: ago(24),
 			updatedAt: ago(2),
 			closedAt: null,
+			assignedAt: null,
 			assignees: [],
 			labels: [],
 			milestone: null,
@@ -77,6 +78,7 @@
 
 	const loose = makeIssue(412, 'Keyboard navigation for the dependency canvas', {
 		assignees: [user('maya')],
+		assignedAt: ago(9),
 		labels: [label('enhancement', '2563eb'), label('a11y', '0f766e')],
 		comments: 6,
 		reactions: { total: 8, counts: {} },

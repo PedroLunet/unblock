@@ -389,6 +389,13 @@
 		if (!existing) return;
 
 		const merged: IssueRecord = { ...existing, ...update };
+		if (update.assignees !== undefined) {
+			const keptSomeone = update.assignees.some((user) =>
+				existing.assignees.some((previous) => previous.login === user.login)
+			);
+			if (update.assignees.length === 0) merged.assignedAt = null;
+			else if (!keptSomeone) merged.assignedAt = update.updatedAt;
+		}
 		const belongsInScope = data.scope === 'all' || merged.state === 'open';
 		merged.inScope = belongsInScope;
 

@@ -1,6 +1,12 @@
 <script lang="ts">
 	import type { IssueRecord, IterationInfo, LinkedPR } from '#lib/github';
-	import { iterationRangeLabel, iterationStatus, iterationStatusLabel } from '#lib/github';
+	import {
+		assignmentAgeLabel,
+		assignmentAgeTitle,
+		iterationRangeLabel,
+		iterationStatus,
+		iterationStatusLabel
+	} from '#lib/github';
 	import {
 		CARD_BORDER,
 		CARD_GAP,
@@ -43,6 +49,8 @@
 	let visibleAssignees = $derived(issue.assignees.slice(0, 2));
 	let extraAssignees = $derived(issue.assignees.length - visibleAssignees.length);
 	let assigneeNames = $derived(issue.assignees.map((assignee) => '@' + assignee.login).join(', '));
+	let assignmentLabel = $derived(issue.assignedAt ? assignmentAgeLabel(issue.assignedAt) : '');
+	let assignmentTitle = $derived(issue.assignedAt ? assignmentAgeTitle(issue.assignedAt) : '');
 
 	let iterationRange = $derived(iteration ? iterationRangeLabel(iteration) : '');
 	let iterationTooltip = $derived(
@@ -177,6 +185,28 @@
 					{:else if extraAssignees > 0}
 						<span class="shrink-0 font-mono text-[9px] leading-none text-quiet">
 							+{extraAssignees}
+						</span>
+					{/if}
+					{#if assignmentLabel}
+						<span class="assignment-age shrink-0" title={assignmentTitle}>
+							<svg
+								width="10"
+								height="10"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<circle cx="9" cy="8" r="3.2" />
+								<path d="M3.5 20a5.5 5.5 0 0 1 9.2-4.1" />
+								<circle cx="17.5" cy="17.5" r="4.5" />
+								<path d="M17.5 15v2.5l1.7 1" />
+							</svg>
+							<span aria-hidden="true">{assignmentLabel}</span>
+							<span class="sr-only">{assignmentTitle}</span>
 						</span>
 					{/if}
 				</span>
@@ -569,6 +599,19 @@
 	.label-dot {
 		background: color-mix(in srgb, var(--label-color) 72%, var(--color-ink));
 		box-shadow: 0 0 0 1px rgb(16 16 16 / 0.06);
+	}
+
+	.assignment-age {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		color: var(--color-quiet);
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+		line-height: 1;
+		white-space: nowrap;
 	}
 
 	.pr-chip {

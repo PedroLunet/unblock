@@ -116,6 +116,12 @@ export interface IssueRecord {
 	createdAt: string;
 	updatedAt: string;
 	closedAt: string | null;
+	/**
+	 * When the issue's current assignment began: the earliest assignment among
+	 * the people assigned now. Null when unassigned, or when the assignment
+	 * history needed to prove that start was not available.
+	 */
+	assignedAt: string | null;
 	assignees: GitHubUser[];
 	labels: LabelInfo[];
 	milestone: MilestoneInfo | null;

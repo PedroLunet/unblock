@@ -128,6 +128,16 @@ show **Enable editing**, which re-runs OAuth with `public_repo`; private-repo
 sessions already hold `repo`, which includes writes. Anonymous visitors get a
 **Sign in to edit** link. Title and description are still read-only in unblock.
 
+## Assignment age
+
+Cards show how long an assigned issue has been assigned, measured from the
+start of its earliest still-active assignment. GitHub has no `assignedAt`
+scalar: the start comes from the issue timeline's `AssignedEvent` /
+`UnassignedEvent` entries. Signed-in GraphQL loads read the last 20 assignment
+events alongside each issue in the existing page query, so this adds no extra
+requests. Anonymous REST would need one timeline request per issue, which does
+not fit the 60-request hourly budget; signed-out cards simply omit the age.
+
 ## Dependency data
 
 Blocking relationships are read exclusively from GitHub's issue
