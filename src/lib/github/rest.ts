@@ -215,6 +215,9 @@ function mapRestIssue(raw: RestIssue, inScope: boolean): IssueRecord {
 		createdAt: raw.created_at,
 		updatedAt: raw.updated_at,
 		closedAt: raw.closed_at,
+		// Anonymous REST cannot afford one timeline request per issue, so the
+		// assignment start is only known in GraphQL mode.
+		assignedAt: null,
 		assignees: (raw.assignees ?? []).map((u) => ({
 			id: u.node_id ?? '',
 			login: u.login,

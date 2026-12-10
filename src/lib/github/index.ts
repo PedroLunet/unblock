@@ -18,6 +18,13 @@ export { GithubError } from './errors';
 export type { GithubErrorKind } from './errors';
 export { parseRepoInput } from './input';
 export type { RepoTarget } from './input';
+export {
+	assignmentAgeDays,
+	assignmentAgeLabel,
+	assignmentAgeTitle,
+	assignmentStart
+} from './assignments';
+export type { AssignmentEvent } from './assignments';
 export { buildSnapshot, diffRepo } from './snapshot';
 export {
 	iterationKey,

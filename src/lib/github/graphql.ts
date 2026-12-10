@@ -1,4 +1,6 @@
 import { resolve } from '$app/paths';
+import { assignmentStart } from './assignments';
+import type { AssignmentEvent } from './assignments';
 import { GithubError, sessionFailureMessage } from './errors';
 import type {
 	LinkedPR,
@@ -138,6 +140,12 @@ interface GqlPull {
 	author: GqlActor | null;
 }
 
+interface GqlAssignmentEvent {
+	__typename: 'AssignedEvent' | 'UnassignedEvent';
+	createdAt: string;
+	assignee: { login: string } | null;
+}
+
 interface GqlIterationValue {
 	iterationId?: string;
 	title?: string;
@@ -170,6 +178,7 @@ interface GqlIssue {
 	blockedBy: { totalCount: number; nodes: { number: number }[] } | null;
 	closedByPullRequestsReferences: { totalCount: number; nodes: GqlPull[] } | null;
 	projectItems: { nodes: (GqlProjectItem | null)[] } | null;
+	timelineItems: { nodes: (GqlAssignmentEvent | null)[] | null } | null;
 }
 
 interface GqlIssuesPage {
@@ -207,6 +216,13 @@ const ISSUE_CORE = `
 	comments { totalCount }
 	reactions { totalCount }
 	reactionGroups { content users { totalCount } }
+	timelineItems(last: 20, itemTypes: [ASSIGNED_EVENT, UNASSIGNED_EVENT]) {
+		nodes {
+			__typename
+			... on AssignedEvent { createdAt assignee { ... on User { login } } }
+			... on UnassignedEvent { createdAt assignee { ... on User { login } } }
+		}
+	}
 `;
 
 const PR_CORE = `
@@ -323,12 +339,32 @@ function mapGqlIterations(node: GqlIssue): IterationInfo[] {
 	return out;
 }
 
+/** Timeline events in the shape `assignmentStart` expects. */
+function mapAssignmentEvents(node: GqlIssue): AssignmentEvent[] {
+	const events: AssignmentEvent[] = [];
+	for (const item of node.timelineItems?.nodes ?? []) {
+		if (!item?.assignee?.login) continue;
+		events.push({
+			kind: item.__typename === 'AssignedEvent' ? 'assigned' : 'unassigned',
+			login: item.assignee.login,
+			at: item.createdAt
+		});
+	}
+	return events;
+}
+
 function mapGqlIssue(node: GqlIssue, inScope: boolean, owner: string, repo: string): IssueRecord {
 	const counts: Partial<Record<ReactionType, number>> = {};
 	for (const group of node.reactionGroups ?? []) {
 		const key = REACTION_CONTENT[group.content];
 		if (key) counts[key] = group.users.totalCount;
 	}
+	const assignees = (node.assignees?.nodes ?? []).map((u) => ({
+		id: u.id,
+		login: u.login,
+		url: u.url,
+		avatarUrl: u.avatarUrl
+	}));
 	return {
 		id: node.id,
 		number: node.number,
@@ -340,12 +376,11 @@ function mapGqlIssue(node: GqlIssue, inScope: boolean, owner: string, repo: stri
 		createdAt: node.createdAt,
 		updatedAt: node.updatedAt,
 		closedAt: node.closedAt,
-		assignees: (node.assignees?.nodes ?? []).map((u) => ({
-			id: u.id,
-			login: u.login,
-			url: u.url,
-			avatarUrl: u.avatarUrl
-		})),
+		assignedAt: assignmentStart(
+			mapAssignmentEvents(node),
+			assignees.map((user) => user.login)
+		),
+		assignees,
 		labels: (node.labels?.nodes ?? []).map((l) => ({
 			id: l.id,
 			name: l.name,

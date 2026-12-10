@@ -6,6 +6,7 @@
  * so there is no body-text dependency parser to test anymore.
  */
 
+import { assignmentStart } from './assignments';
 import { parseRepoInput } from './input';
 import { iterationKey, primaryIteration, iterationStatus, uniqueIterations } from './iterations';
 import { closingRefsIn } from './rest';
@@ -66,6 +67,77 @@ eq('prefix does not match', closingRefsIn('the prefix #12'), []);
 eq('plain mention is not closing', closingRefsIn('see #12 for context'), []);
 eq('null body', closingRefsIn(null), []);
 
+// --- assignmentStart (issue timeline events) ---
+
+const assignment = (
+	login: string,
+	at: string
+): { kind: 'assigned'; login: string; at: string } => ({
+	kind: 'assigned',
+	login,
+	at
+});
+const unassignment = (
+	login: string,
+	at: string
+): { kind: 'unassigned'; login: string; at: string } => ({
+	kind: 'unassigned',
+	login,
+	at
+});
+
+eq(
+	'assignment start is the only assigned event',
+	assignmentStart([assignment('alice', '2026-01-02T00:00:00Z')], ['alice']),
+	'2026-01-02T00:00:00Z'
+);
+eq(
+	'assignment start resets on reassignment',
+	assignmentStart(
+		[
+			assignment('alice', '2026-01-02T00:00:00Z'),
+			unassignment('alice', '2026-01-05T00:00:00Z'),
+			assignment('alice', '2026-01-10T00:00:00Z')
+		],
+		['alice']
+	),
+	'2026-01-10T00:00:00Z'
+);
+eq(
+	'assignment start is the earliest active assignee',
+	assignmentStart(
+		[assignment('alice', '2026-01-02T00:00:00Z'), assignment('bob', '2026-01-08T00:00:00Z')],
+		['alice', 'bob']
+	),
+	'2026-01-02T00:00:00Z'
+);
+eq(
+	'assignment start handles unsorted events',
+	assignmentStart(
+		[assignment('bob', '2026-01-08T00:00:00Z'), assignment('alice', '2026-01-02T00:00:00Z')],
+		['alice', 'bob']
+	),
+	'2026-01-02T00:00:00Z'
+);
+eq(
+	'assignment start ignores removed assignees',
+	assignmentStart(
+		[
+			assignment('alice', '2026-01-02T00:00:00Z'),
+			assignment('bob', '2026-01-08T00:00:00Z'),
+			unassignment('alice', '2026-01-10T00:00:00Z')
+		],
+		['bob']
+	),
+	'2026-01-08T00:00:00Z'
+);
+eq(
+	'assignment start is unknown when an assignee predates the window',
+	assignmentStart([assignment('bob', '2026-01-08T00:00:00Z')], ['alice', 'bob']),
+	null
+);
+eq('assignment start with no assignees', assignmentStart([], []), null);
+
 // --- buildSnapshot / diffRepo (refresh summary, no network) ---
 
 const FIXED_AT = '2026-01-01T00:00:00Z';
@@ -110,6 +182,7 @@ function fixtureIssue(number: number, overrides: Partial<IssueRecord> = {}): Iss
 		createdAt: FIXED_AT,
 		updatedAt: FIXED_AT,
 		closedAt: null,
+		assignedAt: null,
 		assignees: [],
 		labels: [],
 		milestone: null,
