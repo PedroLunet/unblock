@@ -40,7 +40,7 @@
 		"typescript": "^6.0.3",
 		"typescript-eslint": "^8.72.2",
 		"vite": "^8.3.8",
-		"wrangler": "^4.162.0"
+		"wrangler": "^4.173.0"
 	},
 	"dependencies": {
 		"@dagrejs/dagre": "^3.1.3",
