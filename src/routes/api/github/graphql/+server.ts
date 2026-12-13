@@ -1,10 +1,4 @@
-import {
-	clearSession,
-	publicUser,
-	readSessionWithSharedToken,
-	readSharedGitHubToken,
-	writeSession
-} from '#lib/server/auth.ts';
+import { readSession } from '#lib/server/auth.ts';
 import type { RequestHandler } from './$types';
 
 const GITHUB_GRAPHQL = 'https://api.github.com/graphql';
@@ -27,7 +21,7 @@ function postToGitHub(token: string, body: string): Promise<Response> {
  * cookie and is never exposed to browser JavaScript.
  */
 export const POST: RequestHandler = async ({ request, cookies }) => {
-	const session = await readSessionWithSharedToken(cookies);
+	const session = await readSession(cookies);
 	if (!session) {
 		return Response.json(
 			{ error: 'Not signed in' },
@@ -44,22 +38,6 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	let upstream: Response;
 	try {
 		upstream = await postToGitHub(session.token, body);
-		if (upstream.status === 401) {
-			// KV is eventually consistent: this request may have used a token
-			// that a sign-in on another device just replaced. Re-read the shared
-			// copy and retry once before signing this device out.
-			const shared = await readSharedGitHubToken(session.login);
-			if (shared && shared.token !== session.token) {
-				upstream = await postToGitHub(shared.token, body);
-				if (upstream.status !== 401) {
-					await writeSession(
-						cookies,
-						{ ...publicUser(session), scopes: shared.scopes },
-						shared.token
-					);
-				}
-			}
-		}
 	} catch {
 		return Response.json(
 			{ error: 'Could not reach GitHub' },
@@ -67,13 +45,15 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		);
 	}
 
-	// Only a 401 from GitHub itself invalidates the stored token. Anything else
-	// (rate limits, proxy failures, network errors) keeps the session intact.
+	// Only a 401 from GitHub itself invalidates this device's token. Anything
+	// else (rate limits, proxy failures, network errors) leaves it usable.
 	if (upstream.status === 401) {
-		clearSession(cookies);
+		// Do not delete the session cookie here: this response may belong to a
+		// request that started before a fresh sign-in in another tab. The UI
+		// keeps the account and asks for an explicit reauthorization instead.
 		return Response.json(
 			{
-				error: 'GitHub revoked this authorization',
+				error: 'GitHub rejected this device’s authorization',
 				reason: 'revoked'
 			},
 			{ status: 401, headers: { 'cache-control': 'no-store' } }

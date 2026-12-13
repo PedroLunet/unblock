@@ -1,20 +1,25 @@
 import { GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, SESSION_SECRET } from '$app/env/private';
 import type { Cookies } from '@sveltejs/kit';
-import { env } from 'cloudflare:workers';
 
 export const SESSION_COOKIE = 'unblock_session';
 export const OAUTH_STATE_COOKIE = 'unblock_oauth';
-export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
 /**
- * Extend the session at most once a day while it is in use. The 30-day limit
- * then applies to idle sessions instead of forcing a sign-in every 30 days
- * regardless of activity.
+ * Browsers cap persistent cookies at 400 days, so this is as long as a
+ * "stay signed in" promise can realistically last. The cookie is only
+ * written on sign-in, never refreshed in the background.
  */
-const SESSION_RENEW_AFTER_SECONDS = 60 * 60 * 24;
+export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 400;
+/**
+ * Bumped when the cookie lifetime changes. Older cookies are reissued once
+ * so existing sessions pick up the longer expiry without a new sign-in.
+ */
+const SESSION_VERSION = 2;
 const OAUTH_STATE_MAX_AGE_SECONDS = 60 * 10;
-/** Shared tokens outlive the longest valid session cookie. */
-const SHARED_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 90;
-const SHARED_TOKEN_PREFIX = 'github-token:';
+/**
+ * Keep a few pending authorization attempts so signing in from a second tab
+ * does not invalidate the first tab's callback.
+ */
+const MAX_PENDING_OAUTH_STATES = 5;
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const GITHUB_API_USER_URL = 'https://api.github.com/user';
@@ -30,13 +35,7 @@ export interface SessionUser {
 export interface Session extends SessionUser {
 	token: string;
 	issuedAt: number;
-}
-
-/** The most recent GitHub token for a user, shared by all of their devices. */
-export interface SharedToken {
-	token: string;
-	scopes: string[];
-	updatedAt: number;
+	version?: number;
 }
 
 export interface OAuthState {
@@ -47,6 +46,10 @@ export interface OAuthState {
 	write: boolean;
 	/** Ask for `read:project` so iteration fields can be read. */
 	projects: boolean;
+}
+
+interface PendingOAuthState extends OAuthState {
+	createdAt: number;
 }
 
 export interface OAuthToken {
@@ -144,6 +147,7 @@ function isSession(value: unknown): value is Session {
 		session.login.length > 0 &&
 		typeof session.avatarUrl === 'string' &&
 		typeof session.issuedAt === 'number' &&
+		(session.version === undefined || typeof session.version === 'number') &&
 		Array.isArray(session.scopes) &&
 		session.scopes.every((scope) => typeof scope === 'string')
 	);
@@ -167,6 +171,16 @@ async function openSession(value: string, secret: string): Promise<Session | nul
 	}
 }
 
+async function setSessionCookie(cookies: Cookies, session: Session, secret: string): Promise<void> {
+	const value = await sealSession(session, secret);
+	cookies.set(SESSION_COOKIE, value, {
+		path: '/',
+		httpOnly: true,
+		sameSite: 'lax',
+		maxAge: SESSION_MAX_AGE_SECONDS
+	});
+}
+
 export async function readSession(cookies: Cookies): Promise<Session | null> {
 	const config = authConfig();
 	if (!config) return null;
@@ -176,130 +190,34 @@ export async function readSession(cookies: Cookies): Promise<Session | null> {
 	if (!session) return null;
 	const age = Date.now() - session.issuedAt;
 	if (age > SESSION_MAX_AGE_SECONDS * 1000) return null;
-	if (age > SESSION_RENEW_AFTER_SECONDS * 1000) {
-		// Slide the expiry window on use. Renewal is throttled to once a day so
-		// normal API traffic does not rewrite the cookie on every request.
-		await writeSession(cookies, publicUser(session), session.token);
+	if (session.version !== SESSION_VERSION) {
+		// One-time upgrade of a session created before the lifetime changed.
+		// Keeping issuedAt means the age check still uses the original sign-in.
+		const upgraded: Session = { ...session, version: SESSION_VERSION };
+		await setSessionCookie(cookies, upgraded, config.sessionSecret);
+		return upgraded;
 	}
+	// Other than that migration, reading never rewrites the cookie: a response
+	// that started before a sign-in must not overwrite the fresh session
+	// cookie of another tab.
 	return session;
-}
-
-/** --- shared GitHub token (optional KV binding) --- */
-
-function tokenStore(): KVNamespace | null {
-	try {
-		return env.SESSION_TOKENS ?? null;
-	} catch {
-		// `cloudflare:workers` is unavailable outside the Workers runtime.
-		return null;
-	}
-}
-
-function sharedTokenKey(login: string): string {
-	return `${SHARED_TOKEN_PREFIX}${login.toLowerCase()}`;
-}
-
-function isSharedToken(value: unknown): value is SharedToken {
-	if (typeof value !== 'object' || value === null) return false;
-	const token = value as Partial<SharedToken>;
-	return (
-		typeof token.token === 'string' &&
-		token.token.length > 0 &&
-		Array.isArray(token.scopes) &&
-		token.scopes.every((scope) => typeof scope === 'string')
-	);
-}
-
-/**
- * Read the most recent token for a GitHub user. The KV binding is optional:
- * without it, each device keeps using the token sealed in its own cookie.
- */
-export async function readSharedGitHubToken(login: string): Promise<SharedToken | null> {
-	const store = tokenStore();
-	if (!store) return null;
-	try {
-		const value: unknown = await store.get(sharedTokenKey(login), 'json');
-		return isSharedToken(value) ? value : null;
-	} catch (error) {
-		console.error('Could not read the shared GitHub token', error);
-		return null;
-	}
-}
-
-async function writeSharedGitHubToken(
-	login: string,
-	token: string,
-	scopes: string[]
-): Promise<void> {
-	const store = tokenStore();
-	if (!store) return;
-	const value: SharedToken = { token, scopes, updatedAt: Date.now() };
-	try {
-		await store.put(sharedTokenKey(login), JSON.stringify(value), {
-			expirationTtl: SHARED_TOKEN_TTL_SECONDS
-		});
-	} catch (error) {
-		// The cookie still carries the token, so sign-in must not fail here.
-		console.error('Could not persist the shared GitHub token', error);
-	}
-}
-
-/**
- * Resolve the session and prefer the token most recently written by any
- * device. GitHub can invalidate an older OAuth token when the app is
- * authorized on another device; the shared copy keeps the others signed in
- * instead of turning every device into a 401.
- */
-export async function readSessionWithSharedToken(cookies: Cookies): Promise<Session | null> {
-	const session = await readSession(cookies);
-	if (!session) return null;
-	const shared = await readSharedGitHubToken(session.login);
-	if (!shared) return session;
-
-	const scopesMatch =
-		shared.scopes.length === session.scopes.length &&
-		shared.scopes.every((scope) => session.scopes.includes(scope));
-	if (shared.token === session.token && scopesMatch) return session;
-
-	// Store the shared token in this device's cookie too, keeping the fallback
-	// in sync and refreshing the session.
-	await writeSession(
-		cookies,
-		{
-			login: session.login,
-			name: session.name,
-			avatarUrl: session.avatarUrl,
-			scopes: shared.scopes
-		},
-		shared.token
-	);
-	return { ...session, token: shared.token, scopes: shared.scopes };
 }
 
 export async function writeSession(
 	cookies: Cookies,
 	user: SessionUser,
-	token: string,
-	options: { share?: boolean } = {}
+	token: string
 ): Promise<void> {
 	const config = authConfig();
 	if (!config) throw new Error('GitHub sign-in is not configured');
-	const session: Session = { ...user, token, issuedAt: Date.now() };
-	// Only a fresh sign-in may replace the shared token. Cookie refreshes must
-	// not write back the locally cached copy: another device may already have
-	// stored a newer token, and KV reads can be stale for a short window.
-	if (options.share) await writeSharedGitHubToken(user.login, token, user.scopes);
-	const value = await sealSession(session, config.sessionSecret);
-	cookies.set(SESSION_COOKIE, value, {
-		path: '/',
-		httpOnly: true,
-		sameSite: 'lax',
-		maxAge: SESSION_MAX_AGE_SECONDS
-	});
+	const session: Session = { ...user, token, issuedAt: Date.now(), version: SESSION_VERSION };
+	await setSessionCookie(cookies, session, config.sessionSecret);
 }
 
 export function clearSession(cookies: Cookies): void {
 	cookies.delete(SESSION_COOKIE, { path: '/' });
+	// Also cancel any authorization that was started but not completed.
+	cookies.delete(OAUTH_STATE_COOKIE, { path: '/auth/github' });
 }
 
 export function publicUser(session: Session): SessionUser {
@@ -313,8 +231,37 @@ export function publicUser(session: Session): SessionUser {
 
 /** --- OAuth state cookie --- */
 
-export function writeOAuthState(cookies: Cookies, value: OAuthState): void {
-	cookies.set(OAUTH_STATE_COOKIE, JSON.stringify(value), {
+function isPendingOAuthState(value: unknown): value is PendingOAuthState {
+	if (typeof value !== 'object' || value === null) return false;
+	const entry = value as Partial<PendingOAuthState>;
+	return (
+		typeof entry.state === 'string' &&
+		entry.state.length > 0 &&
+		typeof entry.next === 'string' &&
+		typeof entry.privateRepos === 'boolean' &&
+		typeof entry.createdAt === 'number'
+	);
+}
+
+function readPendingOAuthStates(cookies: Cookies): PendingOAuthState[] {
+	const raw = cookies.get(OAUTH_STATE_COOKIE);
+	if (!raw) return [];
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (!Array.isArray(parsed)) return [];
+		const cutoff = Date.now() - OAUTH_STATE_MAX_AGE_SECONDS * 1000;
+		return parsed.filter(isPendingOAuthState).filter((entry) => entry.createdAt >= cutoff);
+	} catch {
+		return [];
+	}
+}
+
+function writePendingOAuthStates(cookies: Cookies, states: PendingOAuthState[]): void {
+	if (states.length === 0) {
+		cookies.delete(OAUTH_STATE_COOKIE, { path: '/auth/github' });
+		return;
+	}
+	cookies.set(OAUTH_STATE_COOKIE, JSON.stringify(states), {
 		path: '/auth/github',
 		httpOnly: true,
 		sameSite: 'lax',
@@ -322,34 +269,33 @@ export function writeOAuthState(cookies: Cookies, value: OAuthState): void {
 	});
 }
 
-export function readOAuthState(cookies: Cookies): OAuthState | null {
-	const raw = cookies.get(OAUTH_STATE_COOKIE);
-	if (!raw) return null;
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		if (typeof parsed !== 'object' || parsed === null) return null;
-		const value = parsed as Partial<OAuthState>;
-		if (
-			typeof value.state !== 'string' ||
-			typeof value.next !== 'string' ||
-			typeof value.privateRepos !== 'boolean'
-		) {
-			return null;
-		}
-		return {
-			state: value.state,
-			next: safeNext(value.next),
-			privateRepos: value.privateRepos,
-			write: value.write === true,
-			projects: value.projects === true
-		};
-	} catch {
-		return null;
-	}
+/**
+ * Record a pending authorization. Keeping the last few entries lets another
+ * tab start a sign-in without making this tab's callback fail.
+ */
+export function writeOAuthState(cookies: Cookies, value: OAuthState): void {
+	const pending = readPendingOAuthStates(cookies).filter((entry) => entry.state !== value.state);
+	pending.push({ ...value, createdAt: Date.now() });
+	writePendingOAuthStates(cookies, pending.slice(-MAX_PENDING_OAUTH_STATES));
 }
 
-export function clearOAuthState(cookies: Cookies): void {
-	cookies.delete(OAUTH_STATE_COOKIE, { path: '/auth/github' });
+export function readOAuthState(cookies: Cookies, state: string | null): OAuthState | null {
+	if (!state) return null;
+	const match = readPendingOAuthStates(cookies).find((entry) => entry.state === state);
+	if (!match) return null;
+	return {
+		state: match.state,
+		next: safeNext(match.next),
+		privateRepos: match.privateRepos,
+		write: match.write === true,
+		projects: match.projects === true
+	};
+}
+
+/** Remove only the completed attempt so other tabs keep their pending state. */
+export function clearOAuthState(cookies: Cookies, state: string): void {
+	const pending = readPendingOAuthStates(cookies).filter((entry) => entry.state !== state);
+	writePendingOAuthStates(cookies, pending);
 }
 
 /** --- GitHub OAuth calls --- */
@@ -360,6 +306,27 @@ export interface OAuthAuthorizeOptions {
 	write: boolean;
 	/** Request read access to Projects v2 iteration fields. */
 	projects: boolean;
+}
+
+/**
+ * Private repos need the broad `repo` scope (GitHub OAuth Apps have no
+ * read-only private scope), which also allows writes. Public-only editing
+ * needs `public_repo`; plain reads request no scopes at all. Project
+ * iterations are independent and need `read:project`.
+ */
+export function oauthScopes(options: OAuthAuthorizeOptions): string[] {
+	const scopes: string[] = [];
+	if (options.privateRepos) scopes.push('repo');
+	else if (options.write) scopes.push('public_repo');
+	if (options.projects) scopes.push('read:project');
+	return scopes;
+}
+
+/** Whether the granted scopes already cover `scope`, including broader ones. */
+export function hasScope(granted: ReadonlySet<string>, scope: string): boolean {
+	if (scope === 'public_repo') return granted.has('public_repo') || granted.has('repo');
+	if (scope === 'read:project') return granted.has('read:project') || granted.has('project');
+	return granted.has(scope);
 }
 
 export function oauthAuthorizeUrl(
@@ -374,14 +341,7 @@ export function oauthAuthorizeUrl(
 	url.searchParams.set('redirect_uri', `${origin}/auth/github/callback`);
 	url.searchParams.set('state', state);
 	url.searchParams.set('allow_signup', 'true');
-	// Private repos need the broad `repo` scope (GitHub OAuth Apps have no
-	// read-only private scope), which also allows writes. Public-only editing
-	// needs `public_repo`; plain reads request no scopes at all. Project
-	// iterations are independent and need `read:project`.
-	const scopes: string[] = [];
-	if (options.privateRepos) scopes.push('repo');
-	else if (options.write) scopes.push('public_repo');
-	if (options.projects) scopes.push('read:project');
+	const scopes = oauthScopes(options);
 	if (scopes.length > 0) url.searchParams.set('scope', scopes.join(' '));
 	return url.toString();
 }

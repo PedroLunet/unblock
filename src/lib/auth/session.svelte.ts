@@ -27,6 +27,11 @@ class SessionStore {
 	loading = $state(true);
 	/** True when the last check failed; distinct from a successful "signed out" response. */
 	error = $state(false);
+	/**
+	 * GitHub rejected this device's token. The account stays signed in so the
+	 * UI can offer an explicit reconnect instead of dropping the session.
+	 */
+	reauthRequired = $state(false);
 	#pending: Promise<SessionInfo> | null = null;
 
 	/** Fetch the session once; later calls reuse the result (or a forced refresh). */
@@ -75,6 +80,12 @@ class SessionStore {
 		return this.ensure(true);
 	}
 
+	/** Keep the identity and flag that this device needs a fresh authorization. */
+	async reauthNeeded(): Promise<SessionInfo> {
+		this.reauthRequired = true;
+		return this.refresh();
+	}
+
 	async signOut(): Promise<void> {
 		try {
 			await fetch('/auth/logout', {
@@ -85,6 +96,7 @@ class SessionStore {
 		} finally {
 			this.user = null;
 			this.error = false;
+			this.reauthRequired = false;
 			clearRepoCache();
 			recents.clear();
 			this.#pending = Promise.resolve({ configured: this.configured, user: null });

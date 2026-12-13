@@ -194,7 +194,7 @@
 
 	function handleError(err: unknown, retry: LoadError['retry']): void {
 		if (err instanceof GithubError) {
-			if (err.kind === 'auth') void session.refresh();
+			if (err.kind === 'auth') void session.reauthNeeded();
 			error = { message: err.message, retry, kind: err.kind };
 			return;
 		}
@@ -591,6 +591,7 @@
 								{#if signInAction}
 									<form method="GET" action={resolve('/auth/github/start')}>
 										<input type="hidden" name="next" value={cleanNext(authNext)} />
+										<input type="hidden" name="reauth" value="1" />
 										<button type="submit" class="board-action is-github">
 											<Icon name="github" size={13} />
 											{signInLabel}
@@ -618,6 +619,7 @@
 							{#if session.configured}
 								<form method="GET" action={resolve('/auth/github/start')}>
 									<input type="hidden" name="next" value={cleanNext(authNext)} />
+									<input type="hidden" name="reauth" value="1" />
 									<button type="submit" class="board-action is-github">
 										<Icon name="github" size={13} />
 										Try again

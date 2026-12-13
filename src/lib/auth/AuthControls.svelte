@@ -71,29 +71,23 @@
 			</span>
 		</div>
 
-		<ul class="access-list" aria-label="GitHub access">
-			<li class="access-row">
-				<span class="access-label">Editing issues</span>
-				{#if hasWriteAccess}
-					<span class="access-state">
-						<Icon name="check" size={12} class="access-check" />
-						Enabled
-					</span>
-				{:else}
-					<form method="GET" action={resolve('/auth/github/start')}>
-						<input type="hidden" name="next" value={target} />
-						<input type="hidden" name="write" value="1" />
-						<button type="submit" class="access-action" aria-label="Enable editing issues">
-							Enable
-						</button>
-					</form>
-				{/if}
-			</li>
-
-			{#if showPrivateChoice}
+		{#if session.reauthRequired}
+			<p class="auth-error" role="alert">
+				GitHub rejected this device’s authorization. Reconnect to keep using your account here.
+			</p>
+			<form class="auth-form" method="GET" action={resolve('/auth/github/start')}>
+				<input type="hidden" name="next" value={target} />
+				<input type="hidden" name="reauth" value="1" />
+				<button type="submit" class="auth-primary">
+					<Icon name="github" size={16} />
+					Reconnect GitHub
+				</button>
+			</form>
+		{:else}
+			<ul class="access-list" aria-label="GitHub access">
 				<li class="access-row">
-					<span class="access-label">Private repositories</span>
-					{#if hasPrivateAccess}
+					<span class="access-label">Editing issues</span>
+					{#if hasWriteAccess}
 						<span class="access-state">
 							<Icon name="check" size={12} class="access-check" />
 							Enabled
@@ -101,33 +95,57 @@
 					{:else}
 						<form method="GET" action={resolve('/auth/github/start')}>
 							<input type="hidden" name="next" value={target} />
-							<input type="hidden" name="private" value="1" />
-							<button type="submit" class="access-action" aria-label="Enable private repositories">
+							<input type="hidden" name="write" value="1" />
+							<button type="submit" class="access-action" aria-label="Enable editing issues">
 								Enable
 							</button>
 						</form>
 					{/if}
 				</li>
-			{/if}
 
-			<li class="access-row">
-				<span class="access-label">Project iterations</span>
-				{#if hasProjectAccess}
-					<span class="access-state">
-						<Icon name="check" size={12} class="access-check" />
-						Enabled
-					</span>
-				{:else}
-					<form method="GET" action={resolve('/auth/github/start')}>
-						<input type="hidden" name="next" value={target} />
-						<input type="hidden" name="projects" value="1" />
-						<button type="submit" class="access-action" aria-label="Enable project iterations">
-							Enable
-						</button>
-					</form>
+				{#if showPrivateChoice}
+					<li class="access-row">
+						<span class="access-label">Private repositories</span>
+						{#if hasPrivateAccess}
+							<span class="access-state">
+								<Icon name="check" size={12} class="access-check" />
+								Enabled
+							</span>
+						{:else}
+							<form method="GET" action={resolve('/auth/github/start')}>
+								<input type="hidden" name="next" value={target} />
+								<input type="hidden" name="private" value="1" />
+								<button
+									type="submit"
+									class="access-action"
+									aria-label="Enable private repositories"
+								>
+									Enable
+								</button>
+							</form>
+						{/if}
+					</li>
 				{/if}
-			</li>
-		</ul>
+
+				<li class="access-row">
+					<span class="access-label">Project iterations</span>
+					{#if hasProjectAccess}
+						<span class="access-state">
+							<Icon name="check" size={12} class="access-check" />
+							Enabled
+						</span>
+					{:else}
+						<form method="GET" action={resolve('/auth/github/start')}>
+							<input type="hidden" name="next" value={target} />
+							<input type="hidden" name="projects" value="1" />
+							<button type="submit" class="access-action" aria-label="Enable project iterations">
+								Enable
+							</button>
+						</form>
+					{/if}
+				</li>
+			</ul>
+		{/if}
 
 		<button
 			type="button"

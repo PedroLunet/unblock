@@ -93,7 +93,7 @@
 				saving: false,
 				error: err instanceof GithubError ? err.message : 'Could not update the issue on GitHub.'
 			};
-			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+			if (err instanceof GithubError && err.kind === 'auth') void session.reauthNeeded();
 			const scroller = contentRoot?.parentElement;
 			if (scroller) scroller.scrollTop = 0;
 			return false;

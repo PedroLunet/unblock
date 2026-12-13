@@ -40,11 +40,17 @@ they exist, which drowns out real diagnostics. Also run `bun run gen` after a
 - Sign in with GitHub: OAuth App flow. The access token stays server-side in an
   encrypted, HttpOnly cookie and is never exposed to browser JavaScript; the
   browser talks to `/api/github/graphql`, which proxies requests to GitHub.
-  When the `SESSION_TOKENS` KV binding is configured, the newest token for a
-  GitHub user is also stored there and used by every signed-in device, so
-  authorizing on one device doesn't invalidate the others. KV writes can take
-  a short time to reach every location, so a request rejected by GitHub is
-  retried once with the shared token before the device is signed out.
+  Every browser/device signs in once and keeps its own session cookie for up
+  to 400 days, so several devices can stay signed in to the same account at
+  once. Sessions are independent: signing out only affects the device you are
+  on, and a request that started before a sign-in can never overwrite the fresh
+  cookie. GitHub OAuth tokens do not expire or get revoked just because the app
+  is authorized on another device; the only cap is GitHub's limit of ten live
+  tokens per user, app and scope combination, which only matters after signing
+  in on more than ten devices with identical scopes. If a token is revoked
+  (for example from GitHub's authorized-apps settings), the board reports that
+  GitHub sign-in is needed and offers **Sign in again** instead of silently
+  logging the account out.
   Signing in unlocks GraphQL mode: 5,000 req/hr, complete linked-PR and
   native-relationship data, and private repos if you also grant the `repo`
   scope. Public-only editing asks for `public_repo` (requested when "Allow
@@ -67,16 +73,13 @@ they exist, which drowns out real diagnostics. Also run `bun run gen` after a
 4. For production, add the same values as Worker secrets:
    `bunx wrangler secret put GITHUB_CLIENT_ID` (and the other two). For
    `bun run preview`, put them in `.dev.vars` instead.
-5. Optional but recommended: create the KV namespace that shares the current
-   GitHub token across devices and put its id in the `SESSION_TOKENS` binding
-   in `wrangler.jsonc`:
-   `bunx wrangler kv namespace create unblock-session-tokens`. Without the
-   binding, each device keeps its own token in its session cookie. The shared
-   token is only replaced by a new sign-in, so signing out on one device leaves
-   the others signed in.
 
 If the three variables are absent, the app still runs anonymously and the UI
-reports that sign-in is not configured.
+reports that sign-in is not configured. Rotating `SESSION_SECRET` invalidates
+every existing session cookie, so only do it when you intend to sign everyone
+out. Do not enable **expiring user access tokens** on the OAuth App: unblock
+stores the access token, not a refresh token, so expiring tokens would force a
+fresh sign-in every eight hours.
 
 ## Recent repositories
 
