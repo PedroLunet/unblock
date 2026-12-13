@@ -71,7 +71,7 @@
 			});
 		} catch (err) {
 			if (err instanceof GithubError) {
-				if (err.kind === 'auth') void session.refresh();
+				if (err.kind === 'auth') void session.reauthNeeded();
 				loadErrorMessage = err.message;
 			} else {
 				console.error(err);

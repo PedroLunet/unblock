@@ -1,8 +1,11 @@
 import {
 	authConfigured,
+	hasScope,
 	oauthAuthorizeUrl,
-	readSessionWithSharedToken,
+	oauthScopes,
+	readSession,
 	redirectResponse,
+	safeNext,
 	writeOAuthState
 } from '#lib/server/auth.ts';
 import type { RequestHandler } from './$types';
@@ -15,9 +18,9 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		});
 	}
 
-	const current = await readSessionWithSharedToken(cookies);
+	const current = await readSession(cookies);
 	const granted = new Set(current?.scopes ?? []);
-	const next = url.searchParams.get('next') ?? '/';
+	const next = safeNext(url.searchParams.get('next'));
 	// Re-authorizing to add one scope must not silently drop the others.
 	const privateRepos = url.searchParams.get('private') === '1' || granted.has('repo');
 	const write = url.searchParams.get('write') === '1' || granted.has('public_repo') || privateRepos;
@@ -25,8 +28,16 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		url.searchParams.get('projects') === '1' ||
 		granted.has('read:project') ||
 		granted.has('project');
-	const state = crypto.randomUUID();
+	const options = { privateRepos, write, projects };
 
+	// Already signed in with everything this flow would grant: going back to
+	// GitHub would only mint another token. Explicit reconnects pass reauth=1.
+	const reauth = url.searchParams.get('reauth') === '1';
+	if (current && !reauth && oauthScopes(options).every((scope) => hasScope(granted, scope))) {
+		return redirectResponse(next);
+	}
+
+	const state = crypto.randomUUID();
 	writeOAuthState(cookies, { state, next, privateRepos, write, projects });
-	return redirectResponse(oauthAuthorizeUrl(url.origin, state, { privateRepos, write, projects }));
+	return redirectResponse(oauthAuthorizeUrl(url.origin, state, options));
 };

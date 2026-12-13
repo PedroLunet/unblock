@@ -14,14 +14,14 @@ export class GithubError extends Error {
 }
 
 /**
- * Build the copy for a 401 from the GraphQL proxy. A revoked token is not the
- * same as an expired session: GitHub can invalidate this device's token when
- * the app is authorized elsewhere, and the old "expired" wording hid that.
+ * Build the copy for a 401 from the GraphQL proxy. GitHub returns 401 when
+ * this device's token was revoked or is otherwise invalid; the session on
+ * other devices is independent.
  */
 export async function sessionFailureMessage(response: Response): Promise<string> {
 	let reason: unknown;
 	try {
-		reason = ((await response.json()) as { reason?: unknown } | null)?.reason;
+		reason = (await response.json<{ reason?: unknown } | null>())?.reason;
 	} catch {
 		// An empty or non-JSON body still means the session was rejected.
 	}

@@ -22,14 +22,14 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	const state = url.searchParams.get('state');
 	const code = url.searchParams.get('code');
 	const oauthError = url.searchParams.get('error');
-	const stored = readOAuthState(cookies);
+	const stored = readOAuthState(cookies, state);
 	const next = safeNext(stored?.next);
-	clearOAuthState(cookies);
+	if (state) clearOAuthState(cookies, state);
 
 	if (oauthError) {
 		return redirectResponse(authErrorLocation(next, oauthError));
 	}
-	if (!code || !state || !stored || stored.state !== state) {
+	if (!code || !stored) {
 		return redirectResponse(authErrorLocation(next, 'invalid_state'));
 	}
 
@@ -44,8 +44,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 				avatarUrl: user.avatarUrl,
 				scopes: user.scopes ?? token.scopes
 			},
-			token.token,
-			{ share: true }
+			token.token
 		);
 	} catch (error) {
 		console.error('GitHub sign-in failed', error);

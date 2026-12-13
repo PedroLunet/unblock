@@ -306,7 +306,7 @@
 		} catch (err) {
 			if (id !== searchRequest) return;
 			searchError = messageFor(err, 'Could not search GitHub users.');
-			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+			if (err instanceof GithubError && err.kind === 'auth') void session.reauthNeeded();
 		} finally {
 			if (id === searchRequest) searching = false;
 		}
@@ -341,7 +341,7 @@
 				assigneeDraft = null;
 				fieldError = messageFor(err, 'Could not update assignees on GitHub.');
 			}
-			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+			if (err instanceof GithubError && err.kind === 'auth') void session.reauthNeeded();
 		} finally {
 			savingAssignees = false;
 			// A selection made on the next issue while this save was in flight
@@ -370,7 +370,7 @@
 				labelDraft = null;
 				fieldError = messageFor(err, 'Could not update labels on GitHub.');
 			}
-			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+			if (err instanceof GithubError && err.kind === 'auth') void session.reauthNeeded();
 		} finally {
 			savingLabels = false;
 			if (epoch !== issueEpoch && labelTarget !== null) void flushLabels();
@@ -541,7 +541,7 @@
 				milestoneDraft = undefined;
 				fieldError = messageFor(err, 'Could not update the milestone on GitHub.');
 			}
-			if (err instanceof GithubError && err.kind === 'auth') void session.refresh();
+			if (err instanceof GithubError && err.kind === 'auth') void session.reauthNeeded();
 		} finally {
 			savingMilestone = false;
 		}
