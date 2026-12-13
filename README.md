@@ -178,10 +178,13 @@ linkable, and the last project/view is remembered per repository.
   "Group by" control, and the project view is the source of truth. The rail's
   issue filters (scope, milestone, iteration, assignee, open PR) stay visible in
   the split because they still narrow the graph beside the board.
-- **Tabs can be reordered** by dragging them or with `Alt+←/→` on a focused tab.
-  GitHub's GraphQL API exposes view order for reads but no mutation to change a
-  view's position, so this order is saved in the browser per project; GitHub's
-  own tab order is unchanged.
+- **Tabs can be reordered** by dragging a tab (the grip marks it) or with
+  `Alt+←/→` on a focused tab. When a drag starts, the grabbed tab lifts out and
+  the remaining tabs close its space on a light spring; moving between views
+  opens the tab's full-width insertion slot between the nearest tabs. GitHub's
+  GraphQL API exposes view order for reads but no mutation to change a view's
+  position, so this order is saved in the browser per project; GitHub's own tab
+  order is unchanged.
 - **Board layout** renders the view's group-by field as columns (Status by
   default, plus a trailing **No status** column) and keeps the full drag-to-move
   behavior.
