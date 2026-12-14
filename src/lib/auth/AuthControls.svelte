@@ -5,6 +5,7 @@
 	import { cleanNext } from './next';
 	import { authFailureMessage } from './messages';
 	import { canReadProjects, canWriteIssues, session } from './session.svelte';
+	import GithubCatButton from './GithubCatButton.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 
 	interface Props {
@@ -221,10 +222,7 @@
 			{#if includeProjects}
 				<input type="hidden" name="projects" value="1" />
 			{/if}
-			<button type="submit" class="auth-primary">
-				<Icon name="github" size={16} />
-				Continue with GitHub
-			</button>
+			<GithubCatButton type="submit" label="Continue with GitHub" size={18} />
 			<p class="auth-note">
 				Editing adds <code>public_repo</code>; private repositories add <code>repo</code>;
 				iterations add <code>read:project</code>.

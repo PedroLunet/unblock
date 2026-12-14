@@ -4,6 +4,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import AuthControls from '#lib/auth/AuthControls.svelte';
+	import GithubCatButton from '#lib/auth/GithubCatButton.svelte';
 	import { session } from '#lib/auth/session.svelte.ts';
 	import mark from '#lib/assets/unblock-mark.svg';
 	import { parseRepoInput } from '#lib/github';
@@ -183,15 +184,14 @@
 			<span>unblock</span>
 		</a>
 		{#if session.loading || session.configured || session.user || session.error}
-			<button
-				type="button"
-				class="account"
-				class:is-user={session.user}
-				aria-haspopup="dialog"
-				aria-expanded={authOpen}
-				onclick={openAuth}
-			>
-				{#if session.user}
+			{#if session.user}
+				<button
+					type="button"
+					class="account is-user"
+					aria-haspopup="dialog"
+					aria-expanded={authOpen}
+					onclick={openAuth}
+				>
 					{#if session.user.avatarUrl}
 						<img
 							class="account-avatar"
@@ -201,11 +201,17 @@
 						/>
 					{/if}
 					<span class="account-name">{signedInLabel}</span>
-				{:else}
-					<Icon name="github" size={15} />
-					<span>Sign in</span>
-				{/if}
-			</button>
+				</button>
+			{:else}
+				<GithubCatButton
+					variant="compact"
+					size={16}
+					label="Sign in"
+					aria-haspopup="dialog"
+					aria-expanded={authOpen}
+					onclick={openAuth}
+				/>
+			{/if}
 		{/if}
 	</header>
 
@@ -880,11 +886,6 @@
 	}
 
 	@media (hover: hover) and (pointer: fine) {
-		.account:not(.is-user):hover {
-			border-color: #242424;
-			background: #242424;
-		}
-
 		.account.is-user:hover {
 			border-color: var(--color-warm);
 			color: var(--color-ink);
