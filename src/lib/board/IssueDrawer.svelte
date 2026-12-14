@@ -195,7 +195,7 @@
 				<span class="font-mono text-[11px] leading-none text-quiet tabular-nums">
 					#{issue.number}
 				</span>
-				<span class="state-pill" data-state={issue.state}>{issue.state}</span>
+				<span class="state-badge" data-state={issue.state}>{issue.state}</span>
 				{#if issue.comments > 0}
 					<span class="drawer-comments">{issue.comments} comments</span>
 				{/if}
@@ -470,7 +470,7 @@
 		gap: 8px;
 	}
 
-	.state-pill {
+	.state-badge {
 		display: inline-flex;
 		align-items: center;
 		height: 18px;
@@ -487,7 +487,7 @@
 		text-transform: uppercase;
 	}
 
-	.state-pill[data-state='open'] {
+	.state-badge[data-state='open'] {
 		border-color: color-mix(in oklab, var(--color-positive) 30%, var(--color-warm));
 		background: color-mix(in oklab, var(--color-positive) 7%, var(--color-paper));
 		color: var(--color-positive);
@@ -532,7 +532,7 @@
 	.byline-dot {
 		width: 2px;
 		height: 2px;
-		border-radius: 999px;
+		border-radius: 50%;
 		background: var(--color-warm);
 	}
 
@@ -619,7 +619,7 @@
 		width: 7px;
 		height: 7px;
 		margin-top: 4px;
-		border-radius: 999px;
+		border-radius: 50%;
 		background: var(--color-quiet);
 	}
 

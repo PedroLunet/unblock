@@ -456,7 +456,7 @@
 	.account.is-user {
 		padding: 0 10px 0 5px;
 		border-color: var(--color-line);
-		border-radius: 999px;
+		border-radius: 7px;
 		background: var(--color-paper);
 		color: var(--color-muted);
 	}
@@ -474,10 +474,6 @@
 		outline-offset: 3px;
 	}
 
-	.account.is-user:focus-visible {
-		border-radius: 999px;
-	}
-
 	.account:active {
 		transform: scale(0.985);
 	}
@@ -485,7 +481,7 @@
 	.account-avatar {
 		width: 22px;
 		height: 22px;
-		border-radius: 999px;
+		border-radius: 50%;
 		object-fit: cover;
 		box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-warm) 70%, transparent);
 	}

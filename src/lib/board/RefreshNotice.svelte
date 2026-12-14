@@ -236,7 +236,7 @@
 		max-width: 100%;
 		padding: 9px 14px;
 		border: 1px solid color-mix(in oklab, var(--color-warm) 82%, white);
-		border-radius: 999px;
+		border-radius: 7px;
 		background: color-mix(in oklab, var(--color-paper) 92%, transparent);
 		box-shadow:
 			0 16px 36px -26px rgb(29 29 29 / 0.34),

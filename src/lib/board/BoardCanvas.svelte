@@ -194,7 +194,7 @@
 
 	function boardInsets(): { left: number; top: number } {
 		const compact = window.matchMedia(COMPACT_QUERY).matches;
-		// Reserve the top band for the legend and the status pill; the board
+		// Reserve the top band for the legend and the status chip; the board
 		// starts underneath its own chrome instead of colliding with it.
 		if (compact) return { left: 16, top: 84 };
 		// The rail sits in the page layout beside the canvas, so the surface is
@@ -312,7 +312,7 @@
 		gap: 8px;
 		padding: 6px 11px;
 		border: 1px solid color-mix(in oklab, var(--color-warm) 86%, white);
-		border-radius: 999px;
+		border-radius: 6px;
 		background: color-mix(in oklab, var(--color-paper) 92%, transparent);
 		box-shadow: 0 1px 2px rgb(16 16 16 / 0.04);
 		color: var(--color-muted);
@@ -329,11 +329,10 @@
 	.legend-line {
 		width: 20px;
 		height: 2px;
-		border-radius: 999px;
 		background: #b7aea4;
 	}
 
-	/* The top band belongs to the status pill on a phone; the legend would be
+	/* The top band belongs to the status chip on a phone; the legend would be
 	   a second piece of chrome saying the same thing. */
 	@media (max-width: 767px), (max-height: 540px) {
 		.board-surface :global(.svelte-flow__panel.top.left) {
