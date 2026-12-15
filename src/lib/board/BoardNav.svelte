@@ -4257,6 +4257,7 @@
 			bottom: auto;
 			left: 0;
 			width: auto;
+			height: auto;
 			padding: max(8px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px))
 				8px max(10px, env(safe-area-inset-left, 0px));
 			flex-direction: row;
@@ -4305,7 +4306,8 @@
 			display: none;
 		}
 
-		.rail-collapse {
+		.rail-collapse,
+		.rail-float-toggle {
 			display: none;
 		}
 
@@ -4419,8 +4421,8 @@
 		.rail-search .rail-search-trigger,
 		.rail-search-field,
 		.rail-overview,
-		:global(html.rail-collapsed) .rail-search-field,
-		:global(html.rail-collapsed) .rail-overview {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-search-field,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-overview {
 			transition-delay: 0ms;
 		}
 
@@ -4811,39 +4813,47 @@
 	/* ------------------------------------------------------------------ */
 
 	@media (min-width: 768px) and (min-height: 541px) {
-		:global(html.rail-collapsed) .rail-head {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-main {
+			padding: 10px 10px 6px;
+		}
+
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-foot {
+			padding: 8px 10px;
+		}
+
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-head {
 			padding-bottom: 6px;
 		}
 
-		:global(html.rail-collapsed) .rail-brand,
-		:global(html.rail-collapsed) .rail-repo {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-brand,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-repo {
 			padding-right: 0;
 			padding-left: 12px;
 		}
 
-		:global(html.rail-collapsed) .rail-brand {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-brand {
 			height: 40px;
 		}
 
-		:global(html.rail-collapsed) .rail-repo {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-repo {
 			height: 36px;
 		}
 
-		:global(html.rail-collapsed) .brand-title,
-		:global(html.rail-collapsed) .repo-name,
-		:global(html.rail-collapsed) .rail-section,
-		:global(html.rail-collapsed) .rail-label,
-		:global(html.rail-collapsed) .rail-value,
-		:global(html.rail-collapsed) .rail-trailing,
-		:global(html.rail-collapsed) .rail-switch {
+		:global(html.rail-collapsed:not(.rail-floating)) .brand-title,
+		:global(html.rail-collapsed:not(.rail-floating)) .repo-name,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-section,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-label,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-value,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-trailing,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-switch {
 			display: none;
 		}
 
-		:global(html.rail-collapsed) .rail-overview-wrap {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-overview-wrap {
 			grid-template-rows: 0fr;
 		}
 
-		:global(html.rail-collapsed) .rail-overview {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-overview {
 			padding-top: 0;
 			padding-bottom: 0;
 			border-top-width: 0;
@@ -4854,18 +4864,18 @@
 				visibility 0s linear 110ms;
 		}
 
-		:global(html.rail-collapsed) .brand-title,
-		:global(html.rail-collapsed) .repo-name,
-		:global(html.rail-collapsed) .rail-section,
-		:global(html.rail-collapsed) .rail-label,
-		:global(html.rail-collapsed) .rail-value,
-		:global(html.rail-collapsed) .rail-trailing,
-		:global(html.rail-collapsed) .rail-switch {
+		:global(html.rail-collapsed:not(.rail-floating)) .brand-title,
+		:global(html.rail-collapsed:not(.rail-floating)) .repo-name,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-section,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-label,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-value,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-trailing,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-switch {
 			opacity: 0;
 			transform: translateX(-4px);
 		}
 
-		:global(html.rail-collapsed) .rail-search .rail-search-trigger {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-search .rail-search-trigger {
 			opacity: 1;
 			visibility: visible;
 			pointer-events: auto;
@@ -4876,7 +4886,7 @@
 				color 130ms ease;
 		}
 
-		:global(html.rail-collapsed) .rail-search-field {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-search-field {
 			opacity: 0;
 			visibility: hidden;
 			pointer-events: none;
@@ -4885,48 +4895,48 @@
 				visibility 0s linear 110ms;
 		}
 
-		:global(html.rail-collapsed) .rail-item {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-item {
 			padding-right: 0;
 			padding-left: 12px;
 		}
 
-		:global(html.rail-collapsed) .rail-account {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-account {
 			padding-left: 10px;
 		}
 
-		:global(html.rail-collapsed) .rail-icon {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-icon {
 			width: 20px;
 			height: 20px;
 		}
 
-		:global(html.rail-collapsed) .rail-account .rail-icon {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-account .rail-icon {
 			width: 24px;
 			height: 24px;
 		}
 
-		:global(html.rail-collapsed) .rail-group {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-group {
 			margin-top: 8px;
 			padding-top: 8px;
 			border-top: 1px solid rgb(255 253 250 / 0.09);
 		}
 
-		:global(html.rail-collapsed) .rail-actions {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-actions {
 			margin-right: 0;
 			margin-left: 0;
 			padding-right: 0;
 			padding-left: 0;
 		}
 
-		:global(html.rail-collapsed) .rail-actions .rail-notes {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-actions .rail-notes {
 			display: flex;
 			opacity: 1;
 		}
 
-		:global(html.rail-collapsed) .rail-notes.is-warning .rail-icon {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-notes.is-warning .rail-icon {
 			color: #ff9d7e;
 		}
 
-		:global(html.rail-collapsed) .rail-avatar {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-avatar {
 			width: 24px;
 			height: 24px;
 		}
@@ -4935,7 +4945,7 @@
 	/* The notes shortcut enters only when collapsed; the collapsed rule above
 	   outranks the shared starting style, so give it a matching entry state. */
 	@starting-style {
-		:global(html.rail-collapsed) .rail-actions .rail-notes {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-actions .rail-notes {
 			opacity: 0;
 			transform: translateX(-4px);
 		}
@@ -4947,9 +4957,9 @@
 		.rail-overview,
 		.rail-actions .rail-notes,
 		.rail-search .rail-search-trigger,
-		:global(html.rail-collapsed) .rail-search .rail-search-trigger,
-		:global(html.rail-collapsed) .rail-search-field,
-		:global(html.rail-collapsed) .rail-overview {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-search .rail-search-trigger,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-search-field,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-overview {
 			transition-duration: 0ms;
 			transition-delay: 0ms;
 		}
