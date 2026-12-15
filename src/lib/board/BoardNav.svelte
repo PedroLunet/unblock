@@ -2767,8 +2767,8 @@
 		--rail-out: cubic-bezier(0.23, 1, 0.32, 1);
 		position: fixed;
 		top: 0;
-		bottom: 0;
 		left: 0;
+		height: 100dvh;
 		z-index: 50;
 		display: flex;
 		flex-direction: column;
@@ -2778,7 +2778,52 @@
 		color: var(--color-ink);
 		/* Collapsing leaves faster than it arrives: the board should feel
 		   immediate when it reclaims the column. */
-		transition: width 220ms var(--rail-ease);
+		transition:
+			width 220ms var(--rail-ease),
+			height 220ms var(--rail-ease),
+			top 220ms var(--rail-ease),
+			left 220ms var(--rail-ease),
+			transform 220ms var(--rail-ease),
+			border-radius 220ms var(--rail-ease),
+			border-color 220ms var(--rail-ease),
+			box-shadow 220ms var(--rail-ease);
+	}
+
+	:global(.rail.is-docking) {
+		overflow: hidden;
+		transition: none !important;
+		user-select: none;
+	}
+
+	:global(.rail.is-dragging) {
+		transition: none !important;
+		user-select: none;
+		will-change: transform;
+	}
+
+	:global(.rail.is-dragging),
+	:global(.rail.is-dragging *) {
+		cursor: grabbing !important;
+	}
+
+	:global(.rail.is-resizing) {
+		transition: none !important;
+		user-select: none;
+	}
+
+	:global(.rail.is-resizing),
+	:global(.rail.is-resizing *) {
+		cursor: col-resize !important;
+	}
+
+	:global(.rail.is-resizing-y) {
+		transition: none !important;
+		user-select: none;
+	}
+
+	:global(.rail.is-resizing-y),
+	:global(.rail.is-resizing-y *) {
+		cursor: row-resize !important;
 	}
 
 	@media (prefers-reduced-motion: no-preference) {
@@ -2787,12 +2832,19 @@
 		}
 	}
 
+	.rail-main,
+	.rail-foot {
+		transition:
+			opacity 140ms var(--rail-out),
+			visibility 0s linear 0s;
+	}
+
 	.rail-main {
 		display: flex;
 		flex: 1;
 		flex-direction: column;
 		min-height: 0;
-		padding: 10px 10px 6px;
+		padding: 12px 12px 8px;
 		overflow-x: clip;
 		overflow-y: auto;
 		overscroll-behavior: contain;
@@ -2801,11 +2853,275 @@
 	}
 
 	.rail-head {
+		position: relative;
 		display: flex;
 		flex: none;
 		flex-direction: column;
-		gap: 2px;
+		gap: 4px;
 		padding-bottom: 10px;
+	}
+
+	.rail-grip {
+		display: none;
+		position: absolute;
+		top: 4px;
+		right: 1px;
+		place-items: center;
+		width: 30px;
+		height: 30px;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 8px;
+		background: transparent;
+		color: #8f8f8f;
+		cursor: grab;
+		touch-action: none;
+		transition:
+			background-color 130ms ease,
+			color 130ms ease,
+			transform 100ms ease-out;
+	}
+
+	.rail-grip:active {
+		cursor: grabbing;
+		transform: scale(0.94);
+	}
+
+	.rail-grip:focus-visible {
+		outline: 2px solid #aab5ff;
+		outline-offset: 1px;
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.rail-grip:hover {
+			background: rgb(255 253 250 / 0.08);
+			color: var(--color-paper);
+		}
+	}
+
+	.rail-bubble {
+		display: none;
+	}
+
+	.rail-resize,
+	.rail-resize-left {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		z-index: 6;
+		display: none;
+		width: 10px;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		appearance: none;
+		touch-action: none;
+		cursor: col-resize;
+	}
+
+	.rail-resize {
+		right: 0;
+	}
+
+	.rail-resize-left {
+		left: 0;
+	}
+
+	.rail-resize:focus-visible,
+	.rail-resize-left:focus-visible,
+	.rail-resize-top:focus-visible,
+	.rail-resize-y:focus-visible {
+		outline: none;
+	}
+
+	.rail-resize::after,
+	.rail-resize-left::after {
+		content: '';
+		position: absolute;
+		top: 50%;
+		width: 3px;
+		height: 30px;
+		border-radius: 999px;
+		background: rgb(255 253 250 / 0.35);
+		opacity: 0;
+		transform: translateY(-50%) scaleY(0.6);
+		transition:
+			opacity 130ms ease,
+			transform 160ms var(--rail-out);
+	}
+
+	.rail-resize::after {
+		right: 2px;
+	}
+
+	.rail-resize-left::after {
+		left: 2px;
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.rail-resize:hover::after,
+		.rail-resize-left:hover::after {
+			opacity: 1;
+			transform: translateY(-50%) scaleY(1);
+		}
+	}
+
+	.rail-resize:focus-visible::after,
+	.rail-resize-left:focus-visible::after,
+	:global(.rail.is-resizing) .rail-resize::after,
+	:global(.rail.is-resizing) .rail-resize-left::after {
+		opacity: 1;
+		transform: translateY(-50%) scaleY(1);
+	}
+
+	.rail-resize-y,
+	.rail-resize-top {
+		position: absolute;
+		right: 0;
+		left: 0;
+		z-index: 7;
+		display: none;
+		height: 8px;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		appearance: none;
+		touch-action: none;
+		cursor: ns-resize;
+	}
+
+	.rail-resize-y {
+		bottom: 0;
+	}
+
+	.rail-resize-top {
+		top: 0;
+		z-index: 8;
+	}
+
+	.rail-resize-y::after,
+	.rail-resize-top::after {
+		content: '';
+		position: absolute;
+		left: 50%;
+		width: 30px;
+		height: 3px;
+		border-radius: 999px;
+		background: rgb(255 253 250 / 0.35);
+		opacity: 0;
+		transform: translateX(-50%) scaleX(0.6);
+		transition:
+			opacity 130ms ease,
+			transform 160ms var(--rail-out);
+	}
+
+	.rail-resize-y::after {
+		bottom: 2px;
+	}
+
+	.rail-resize-top::after {
+		top: 2px;
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.rail-resize-y:hover::after,
+		.rail-resize-top:hover::after {
+			opacity: 1;
+			transform: translateX(-50%) scaleX(1);
+		}
+	}
+
+	.rail-resize-y:focus-visible::after,
+	.rail-resize-top:focus-visible::after,
+	:global(.rail.is-resizing-y) .rail-resize-y::after,
+	:global(.rail.is-resizing-y) .rail-resize-top::after {
+		opacity: 1;
+		transform: translateX(-50%) scaleX(1);
+	}
+
+	.rail-dock-preview {
+		--rail-ease: cubic-bezier(0.32, 0.72, 0, 1);
+		--rail-out: cubic-bezier(0.23, 1, 0.32, 1);
+		position: fixed;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 45;
+		width: var(--rail-width);
+		overflow: hidden;
+		border-right: 1px solid rgb(255 253 250 / 0.14);
+		background: #0b0b0b;
+		color: var(--color-paper);
+		color-scheme: dark;
+		pointer-events: none;
+		box-shadow: none;
+		transform: translate3d(-102%, 0, 0);
+		transition:
+			transform 260ms var(--rail-out),
+			box-shadow 180ms ease-out;
+		will-change: transform;
+	}
+
+	:global(html.rail-dock-armed) .rail-dock-preview {
+		box-shadow: 24px 0 60px -32px rgb(16 16 16 / 0.38);
+		transform: translate3d(0, 0, 0);
+		transition:
+			transform 420ms var(--rail-ease),
+			box-shadow 260ms ease-out;
+	}
+
+	:global(.rail-dock-ghost) {
+		display: flex;
+		flex-direction: column;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		opacity: 0.55;
+		filter: saturate(0.6) brightness(0.92);
+		transform: translate3d(-22px, 0, 0);
+		transition: transform 220ms var(--rail-out);
+		will-change: transform;
+	}
+
+	:global(html.rail-dock-armed) .rail-dock-preview :global(.rail-dock-ghost) {
+		transform: translate3d(0, 0, 0);
+		transition: transform 600ms var(--rail-ease);
+	}
+
+	.rail-dock-preview :global(.rail-dock-ghost .rail-main) {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
+		scrollbar-width: none;
+	}
+
+	.rail-dock-preview :global(.rail-dock-ghost .overview-notes) {
+		color: #8f8f8f;
+	}
+
+	.rail-dock-preview :global(.rail-dock-ghost .overview-notes.is-warning) {
+		color: #ff9d7e;
+	}
+
+	.rail-dock-preview :global(.rail-dock-ghost-strip) {
+		display: grid;
+		place-items: start center;
+		width: 100%;
+		height: 100%;
+		padding-top: 22px;
+		opacity: 0.55;
+		filter: saturate(0.6) brightness(0.92);
+	}
+
+	.rail-dock-preview :global(.rail-dock-ghost-strip img) {
+		width: 22px;
+		height: 22px;
+		filter: brightness(0) invert(1);
 	}
 
 	.rail-brand {
@@ -4346,6 +4662,145 @@
 		.rail-panel-toggle .rail-dot {
 			background: var(--color-paper);
 			box-shadow: none;
+		}
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Floating workspace rail                                             */
+	/* Detached from the board layout: a rounded, elevated card over the   */
+	/* canvas. The shell drops its padding so the board fills the viewport; */
+	/* BoardCanvas reserves the overlay's width in its fit insets.          */
+	/* ------------------------------------------------------------------ */
+
+	@media (min-width: 768px) and (min-height: 541px) {
+		:global(html.rail-floating) .rail {
+			top: var(--rail-float-gutter);
+			left: var(--rail-float-gutter);
+			width: var(--rail-float-width, var(--rail-expanded-width));
+			height: var(--rail-float-height, calc(100dvh - 2 * var(--rail-float-gutter)));
+			max-height: calc(100dvh - 2 * var(--rail-float-gutter));
+			overflow: hidden;
+			border: 1px solid rgb(255 253 250 / 0.14);
+			border-radius: 18px;
+			box-shadow:
+				0 24px 56px -24px rgb(16 16 16 / 0.42),
+				0 10px 22px -14px rgb(16 16 16 / 0.22),
+				inset 0 1px 0 rgb(255 253 250 / 0.08);
+		}
+
+		:global(html.rail-floating.rail-collapsed) .rail {
+			width: 52px;
+			height: 52px;
+			max-height: none;
+			border-radius: 16px;
+			box-shadow:
+				0 18px 40px -18px rgb(16 16 16 / 0.45),
+				0 8px 18px -10px rgb(16 16 16 / 0.22),
+				inset 0 1px 0 rgb(255 253 250 / 0.1);
+		}
+
+		:global(html.rail-floating.rail-collapsed) .rail-main,
+		:global(html.rail-floating.rail-collapsed) .rail-foot {
+			/* Keep the inner layout at its expanded width while hidden so the
+			   bubble can measure the height it will return to without wrapping. */
+			flex: none;
+			width: calc(var(--rail-float-width, var(--rail-expanded-width)) - 2px);
+			height: auto;
+			opacity: 0;
+			visibility: hidden;
+			pointer-events: none;
+			transition:
+				opacity 110ms var(--rail-out),
+				visibility 0s linear 110ms;
+		}
+
+		.rail-bubble {
+			position: absolute;
+			inset: 0;
+			display: grid;
+			place-items: center;
+			width: 100%;
+			height: 100%;
+			margin: 0;
+			padding: 0;
+			border: 0;
+			border-radius: inherit;
+			background: transparent;
+			color: var(--color-paper);
+			cursor: grab;
+			touch-action: none;
+			opacity: 0;
+			visibility: hidden;
+			pointer-events: none;
+			transform: scale(0.86);
+			transition:
+				opacity 120ms var(--rail-out),
+				transform 140ms var(--rail-out),
+				visibility 0s linear 140ms;
+		}
+
+		.rail-bubble:active {
+			cursor: grabbing;
+		}
+
+		.rail-bubble:focus-visible {
+			outline: 2px solid #aab5ff;
+			outline-offset: -4px;
+		}
+
+		.rail-bubble-mark {
+			display: grid;
+			place-items: center;
+			width: 26px;
+			height: 26px;
+			pointer-events: none;
+		}
+
+		.rail-bubble-mark img {
+			display: block;
+			width: 22px;
+			height: 22px;
+			filter: brightness(0) invert(1);
+		}
+
+		.rail-bubble-dot {
+			position: absolute;
+			top: 9px;
+			right: 9px;
+			width: 6px;
+			height: 6px;
+			border-radius: 50%;
+			background: #9aa5ff;
+			box-shadow: 0 0 0 2px #0b0b0b;
+			pointer-events: none;
+		}
+
+		:global(html.rail-floating.rail-collapsed) .rail-bubble {
+			opacity: 1;
+			visibility: visible;
+			pointer-events: auto;
+			transform: scale(1);
+			transition:
+				opacity 240ms var(--rail-out) 60ms,
+				transform 320ms var(--rail-ease) 60ms,
+				visibility 0s linear 0s;
+		}
+
+		@media (hover: hover) and (pointer: fine) {
+			.rail-bubble:hover {
+				background: rgb(255 253 250 / 0.07);
+			}
+		}
+
+		:global(html.rail-floating:not(.rail-collapsed)) .rail-grip {
+			display: grid;
+		}
+
+		:global(html.rail-floating:not(.rail-collapsed)) .rail-resize,
+		:global(html.rail-floating:not(.rail-collapsed)) .rail-resize-left,
+		:global(html.rail-floating:not(.rail-collapsed)) .rail-resize-top,
+		:global(html.rail-floating:not(.rail-collapsed)) .rail-resize-y {
+			display: block;
 		}
 	}
 
