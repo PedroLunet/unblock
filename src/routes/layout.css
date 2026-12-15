@@ -29,7 +29,9 @@
 }
 
 html {
-	--rail-width: 300px;
+	--rail-expanded-width: 300px;
+	--rail-width: var(--rail-expanded-width);
+	--rail-float-gutter: 10px;
 	font-family: var(--font-sans);
 	font-optical-sizing: auto;
 	color-scheme: light;
@@ -42,7 +44,7 @@ html {
 
 @media (max-width: 1023px) {
 	html {
-		--rail-width: 264px;
+		--rail-expanded-width: 264px;
 	}
 }
 
