@@ -925,6 +925,361 @@
 		if (persist) writeFloatPosition(next);
 	}
 
+	function stopFloatSpring(): void {
+		if (floatSpringFrame === null) return;
+		cancelAnimationFrame(floatSpringFrame);
+		floatSpringFrame = null;
+	}
+
+	function clearSuppressBubble(): void {
+		if (suppressBubbleTimer === null) return;
+		clearTimeout(suppressBubbleTimer);
+		suppressBubbleTimer = null;
+	}
+
+	function setDragTransform(x: number, y: number): void {
+		const rail = railEl;
+		if (!rail) return;
+		const dx = x - rail.offsetLeft;
+		const dy = y - rail.offsetTop;
+		rail.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+		notifyRailGeometry();
+	}
+
+	function floatViewportBounds(width: number, height: number) {
+		const pad = RAIL_FLOAT_EDGE_PAD;
+		return {
+			minX: pad,
+			maxX: Math.max(pad, window.innerWidth - width - pad),
+			minY: pad,
+			maxY: Math.max(pad, window.innerHeight - height - pad)
+		};
+	}
+
+	function rubberBand(overshoot: number, size: number): number {
+		const constant = 0.55;
+		// Keep edge give proportional to the panel itself: a few pixels for the
+		// tiny bubble, a comfortable pull for the full card, never off-screen.
+		const dimension = Math.min(120, Math.max(14, size * 0.25));
+		return (overshoot * dimension * constant) / (dimension + constant * Math.abs(overshoot));
+	}
+
+	function softenAxis(value: number, min: number, max: number, size: number): number {
+		if (value < min) return min - rubberBand(min - value, size);
+		if (value > max) return max + rubberBand(value - max, size);
+		return value;
+	}
+
+	function settleActiveFloatMotion(disarmPreview = true): void {
+		const active = floatDrag !== null || floatSpringFrame !== null;
+		if (floatDrag) detachFloatDrag(floatDrag, !disarmPreview);
+		stopFloatSpring();
+		if (disarmPreview) setDockArmed(false);
+		if (floatResize) {
+			const resizing = floatResize;
+			detachFloatResize(resizing);
+			railEl?.classList.remove('is-resizing', 'is-resizing-y');
+			const horizontal = resizing.edge === 'left' || resizing.edge === 'right';
+			if (horizontal) {
+				writeFloatWidth(floatWidth);
+				if (floatPos.x !== resizing.startX || floatPos.y !== resizing.startY) {
+					writeFloatPosition(floatPos);
+				}
+			} else if (resizing.moved && floatHeight !== null) {
+				floatHeightCustom = true;
+				writeFloatHeight(floatHeight);
+				if (floatPos.x !== resizing.startX || floatPos.y !== resizing.startY) {
+					writeFloatPosition(floatPos);
+				}
+			} else {
+				floatHeightCustom = resizing.startCustom;
+				floatHeight = resizing.startSize;
+				floatPos = { x: resizing.startX, y: resizing.startY };
+			}
+		}
+		if (!active) return;
+		railEl?.classList.remove('is-dragging');
+		const size = railTargetSize(!railCollapsed);
+		const target = clampFloatPosition(floatVisualX, floatVisualY, size.width, size.height);
+		floatVisualX = target.x;
+		floatVisualY = target.y;
+		floatPos = { x: Math.round(target.x), y: Math.round(target.y) };
+		writeFloatPosition(floatPos);
+	}
+
+	function setDockArmed(next: boolean): void {
+		if (dockArmed === next) return;
+		dockArmed = next;
+		document.documentElement.classList.toggle('rail-dock-armed', next);
+	}
+
+	function pushFloatSample(x: number, y: number, t: number): void {
+		if (!floatDrag) return;
+		floatDrag.samples.push({ x, y, t });
+		const cutoff = t - 100;
+		while (floatDrag.samples.length > 1 && floatDrag.samples[0].t < cutoff) {
+			floatDrag.samples.shift();
+		}
+	}
+
+	function floatReleaseVelocity(samples: FloatDrag['samples']): { vx: number; vy: number } {
+		if (samples.length < 2) return { vx: 0, vy: 0 };
+		const first = samples[0];
+		const last = samples[samples.length - 1];
+		const elapsed = Math.max(1, last.t - first.t);
+		return {
+			vx: ((last.x - first.x) / elapsed) * 1000,
+			vy: ((last.y - first.y) / elapsed) * 1000
+		};
+	}
+
+	function beginFloatDrag(event: PointerEvent, mode: FloatDrag['mode']): void {
+		if (!railFloating || isMobile) return;
+		if (!event.isPrimary) return;
+		if (event.pointerType === 'mouse' && event.button !== 0) return;
+		if (floatDrag || floatResize) return;
+
+		const rail = railEl;
+		if (!rail) return;
+		closeMenu(false);
+		if (mode !== 'bubble') event.preventDefault();
+		prepareDockPreview();
+		setDockArmed(false);
+		const wasAnimating = floatSpringFrame !== null;
+		stopFloatSpring();
+		const rect = rail.getBoundingClientRect();
+		floatVisualX = rect.left;
+		floatVisualY = rect.top;
+		rail.classList.add('is-dragging');
+		setDragTransform(floatVisualX, floatVisualY);
+
+		const handle = event.currentTarget instanceof HTMLElement ? event.currentTarget : rail;
+		floatDrag = {
+			pointerId: event.pointerId,
+			mode,
+			handle,
+			startClientX: event.clientX,
+			startClientY: event.clientY,
+			originX: rect.left,
+			originY: rect.top,
+			width: rect.width,
+			height: rect.height,
+			moved: false,
+			wasAnimating,
+			samples: [{ x: event.clientX, y: event.clientY, t: event.timeStamp }]
+		};
+		try {
+			handle.setPointerCapture(event.pointerId);
+		} catch {
+			// The pointer may already be gone.
+		}
+		window.addEventListener('pointermove', handleFloatPointerMove);
+		window.addEventListener('pointerup', handleFloatPointerUp);
+		window.addEventListener('pointercancel', handleFloatPointerCancel);
+	}
+
+	function handleFloatPointerMove(event: PointerEvent): void {
+		const drag = floatDrag;
+		if (!drag || event.pointerId !== drag.pointerId) return;
+		if (!event.isPrimary) {
+			finishFloatDrag(false);
+			return;
+		}
+		const dx = event.clientX - drag.startClientX;
+		const dy = event.clientY - drag.startClientY;
+		if (!drag.moved && Math.hypot(dx, dy) > 3) {
+			drag.moved = true;
+			if (drag.mode === 'bubble') {
+				suppressBubbleClick = true;
+				clearSuppressBubble();
+				suppressBubbleTimer = setTimeout(() => {
+					suppressBubbleClick = false;
+					suppressBubbleTimer = null;
+				}, 320);
+			}
+		}
+		const rawX = drag.originX + dx;
+		const rawY = drag.originY + dy;
+		const pushingIntoEdge = drag.originX > RAIL_DOCK_TRIGGER || dx <= -8;
+		setDockArmed(drag.moved && rawX <= RAIL_DOCK_TRIGGER && pushingIntoEdge);
+		const bounds = floatViewportBounds(drag.width, drag.height);
+		const x = softenAxis(rawX, bounds.minX, bounds.maxX, drag.width);
+		const y = softenAxis(rawY, bounds.minY, bounds.maxY, drag.height);
+		floatVisualX = x;
+		floatVisualY = y;
+		setDragTransform(x, y);
+		pushFloatSample(event.clientX, event.clientY, event.timeStamp);
+		event.preventDefault();
+	}
+
+	function handleFloatPointerUp(event: PointerEvent): void {
+		const drag = floatDrag;
+		if (!drag || event.pointerId !== drag.pointerId) return;
+		pushFloatSample(event.clientX, event.clientY, event.timeStamp);
+		finishFloatDrag(true);
+	}
+
+	function handleFloatPointerCancel(event: PointerEvent): void {
+		const drag = floatDrag;
+		if (!drag || event.pointerId !== drag.pointerId) return;
+		finishFloatDrag(false);
+	}
+
+	function detachFloatDrag(drag: FloatDrag, keepArmed = false): void {
+		if (floatDrag === drag) floatDrag = null;
+		if (!keepArmed) setDockArmed(false);
+		window.removeEventListener('pointermove', handleFloatPointerMove);
+		window.removeEventListener('pointerup', handleFloatPointerUp);
+		window.removeEventListener('pointercancel', handleFloatPointerCancel);
+		const handle = drag.handle;
+		try {
+			if (handle.hasPointerCapture(drag.pointerId)) handle.releasePointerCapture(drag.pointerId);
+		} catch {
+			// The capture may already have been released.
+		}
+	}
+
+	function applyVisualAndCommit(x: number, y: number): void {
+		const rail = railEl;
+		const next = { x: Math.round(x), y: Math.round(y) };
+		floatVisualX = next.x;
+		floatVisualY = next.y;
+		if (rail) {
+			setDragTransform(next.x, next.y);
+			rail.classList.remove('is-dragging');
+		}
+		floatPos = next;
+		writeFloatPosition(next);
+	}
+
+	function capVelocity(value: number): number {
+		if (!Number.isFinite(value)) return 0;
+		return Math.max(-4000, Math.min(4000, value));
+	}
+
+	function projectedDistance(velocity: number): number {
+		return (velocity / 1000) * (FLOATING_DECELERATION / (1 - FLOATING_DECELERATION));
+	}
+
+	function startFloatSpring(
+		target: FloatPosition,
+		velocity: { vx: number; vy: number },
+		width: number,
+		height: number,
+		rail: HTMLElement
+	): void {
+		stopFloatSpring();
+		rail.classList.add('is-dragging');
+		const bounds = floatViewportBounds(width, height);
+		const y0x = floatVisualX - target.x;
+		const y0y = floatVisualY - target.y;
+		const vx = capVelocity(velocity.vx);
+		const vy = capVelocity(velocity.vy);
+		const omega = (2 * Math.PI) / FLOATING_SPRING_RESPONSE;
+		const start = performance.now();
+		const step = (now: number): void => {
+			const t = Math.max(0, (now - start) / 1000);
+			const decay = Math.exp(-omega * t);
+			const offsetX = (y0x + (vx + omega * y0x) * t) * decay;
+			const offsetY = (y0y + (vy + omega * y0y) * t) * decay;
+			const velocityX = (vx - omega * (vx + omega * y0x) * t) * decay;
+			const velocityY = (vy - omega * (vy + omega * y0y) * t) * decay;
+			const settled =
+				t > 0.04 &&
+				Math.abs(offsetX) < 0.4 &&
+				Math.abs(offsetY) < 0.4 &&
+				Math.abs(velocityX) < 4 &&
+				Math.abs(velocityY) < 4;
+			if (!settled && t < 1.2) {
+				const x = softenAxis(target.x + offsetX, bounds.minX, bounds.maxX, width);
+				const y = softenAxis(target.y + offsetY, bounds.minY, bounds.maxY, height);
+				floatVisualX = x;
+				floatVisualY = y;
+				setDragTransform(x, y);
+				floatSpringFrame = requestAnimationFrame(step);
+				return;
+			}
+			floatSpringFrame = null;
+			applyVisualAndCommit(target.x, target.y);
+		};
+		floatSpringFrame = requestAnimationFrame(step);
+	}
+
+	function finishFloatDrag(commitVelocity: boolean): void {
+		const drag = floatDrag;
+		if (!drag) return;
+		const dockHere = commitVelocity && dockArmed && railFloating;
+		const samples = drag.samples;
+		detachFloatDrag(drag, dockHere);
+		const rail = railEl;
+		if (!rail) return;
+		if (dockHere) {
+			dockFloatingToEdge();
+			return;
+		}
+		if (!drag.moved && !drag.wasAnimating) {
+			rail.classList.remove('is-dragging');
+			setDragTransform(floatPos.x, floatPos.y);
+			return;
+		}
+		if (!drag.moved && drag.wasAnimating) {
+			const target = clampFloatPosition(floatVisualX, floatVisualY, drag.width, drag.height);
+			startFloatSpring(target, { vx: 0, vy: 0 }, drag.width, drag.height, rail);
+			return;
+		}
+		const velocity = commitVelocity ? floatReleaseVelocity(samples) : { vx: 0, vy: 0 };
+		const vx = capVelocity(velocity.vx);
+		const vy = capVelocity(velocity.vy);
+		const reduced = motion.current;
+		const target = reduced
+			? clampFloatPosition(floatVisualX, floatVisualY, drag.width, drag.height)
+			: clampFloatPosition(
+					floatVisualX + projectedDistance(vx),
+					floatVisualY + projectedDistance(vy),
+					drag.width,
+					drag.height
+				);
+		if (reduced) {
+			applyVisualAndCommit(target.x, target.y);
+			return;
+		}
+		startFloatSpring(target, { vx, vy }, drag.width, drag.height, rail);
+	}
+
+	function handleBubbleClick(event: MouseEvent): void {
+		if (suppressBubbleClick) {
+			event.preventDefault();
+			suppressBubbleClick = false;
+			clearSuppressBubble();
+			return;
+		}
+		if (!railFloating || !railCollapsed) return;
+		toggleCollapsed();
+	}
+
+	function nudgeFloat(dx: number, dy: number): void {
+		if (!railFloating) return;
+		settleActiveFloatMotion();
+		const size = railTargetSize(!railCollapsed);
+		const next = clampFloatPosition(floatPos.x + dx, floatPos.y + dy, size.width, size.height);
+		if (next.x === floatPos.x && next.y === floatPos.y) return;
+		floatPos = next;
+		writeFloatPosition(next);
+	}
+
+	function handleGripKeydown(event: KeyboardEvent): void {
+		const step = event.shiftKey ? 48 : 16;
+		let dx = 0;
+		let dy = 0;
+		if (event.key === 'ArrowLeft') dx = -step;
+		else if (event.key === 'ArrowRight') dx = step;
+		else if (event.key === 'ArrowUp') dy = -step;
+		else if (event.key === 'ArrowDown') dy = step;
+		else return;
+		event.preventDefault();
+		nudgeFloat(dx, dy);
+	}
+
 	function focusPanelStart(): void {
 		void tick().then(() => {
 			if (!panelOpen || !isMobile) return;
@@ -1209,6 +1564,17 @@
 				</span>
 				<span class="brand-title">unblock</span>
 			</a>
+
+			<button
+				type="button"
+				class="rail-grip"
+				aria-label="Move floating sidebar"
+				title="Drag to move · arrow keys nudge"
+				onpointerdown={(event) => beginFloatDrag(event, 'grip')}
+				onkeydown={handleGripKeydown}
+			>
+				<Icon name="grip" size={16} />
+			</button>
 
 			<a
 				class="rail-repo"
@@ -1530,6 +1896,23 @@
 			</span>
 		</button>
 	</div>
+
+	<button
+		type="button"
+		class="rail-bubble"
+		aria-label="Expand sidebar"
+		title="Expand sidebar · drag to move"
+		onpointerdown={(event) => beginFloatDrag(event, 'bubble')}
+		onclick={handleBubbleClick}
+	>
+		<span class="rail-bubble-mark" aria-hidden="true">
+			<img src={mark} alt="" width="22" height="22" draggable="false" />
+		</span>
+		{#if filtersActive}
+			<span class="rail-bubble-dot" aria-hidden="true"></span>
+		{/if}
+	</button>
+
 </nav>
 
 {#if isMobile && panelOpen}
