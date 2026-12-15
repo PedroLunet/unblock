@@ -3133,11 +3133,11 @@
 	.rail-brand {
 		display: flex;
 		align-items: center;
-		gap: 9px;
+		gap: 7px;
 		height: 38px;
-		padding: 0 6px;
+		padding: 0 8px;
 		overflow: clip;
-		border-radius: 6px;
+		border-radius: 8px;
 		color: var(--color-ink);
 		text-decoration: none;
 	}
@@ -3167,11 +3167,11 @@
 	.rail-repo {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 9px;
 		height: 32px;
-		padding: 0 6px;
+		padding: 0 8px;
 		overflow: clip;
-		border-radius: 6px;
+		border-radius: 8px;
 		color: var(--color-muted);
 		text-decoration: none;
 		transition:
@@ -3208,10 +3208,10 @@
 	.rail-overview {
 		display: flex;
 		flex-direction: column;
-		gap: 7px;
+		gap: 8px;
 		min-height: 0;
-		margin: 0 2px;
-		padding: 11px 6px 7px;
+		margin: 0;
+		padding: 10px 8px 8px;
 		overflow: hidden;
 		border-top: 1px solid var(--color-line);
 		opacity: 1;
@@ -3224,7 +3224,7 @@
 	.overview-grid {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
-		gap: 7px 14px;
+		gap: 8px 16px;
 		margin: 0;
 	}
 
@@ -3259,11 +3259,11 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		min-height: 22px;
+		min-height: 24px;
 		margin: 0;
 		padding: 0;
 		border: 0;
-		border-radius: 4px;
+		border-radius: 6px;
 		background: transparent;
 		color: var(--color-quiet);
 		font-family: inherit;
@@ -3293,12 +3293,12 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		min-width: 0;
-		margin: 2px 2px 0;
+		margin: 2px 0 0;
 	}
 
 	.rail-search .rail-search-trigger {
 		grid-area: 1 / 1;
-		height: 34px;
+		height: 36px;
 		opacity: 0;
 		visibility: hidden;
 		pointer-events: none;
@@ -3313,16 +3313,16 @@
 		display: flex;
 		grid-area: 1 / 1;
 		align-items: center;
-		gap: 7px;
+		gap: 8px;
 		box-sizing: border-box;
 		width: 100%;
 		min-width: 0;
-		height: 34px;
+		height: 36px;
 		margin: 0;
-		padding: 0 9px;
+		padding: 0 10px;
 		overflow: clip;
 		border: 1px solid var(--color-line);
-		border-radius: 7px;
+		border-radius: 8px;
 		background: var(--color-canvas);
 		color: var(--color-quiet);
 		font-family: inherit;
@@ -3363,7 +3363,7 @@
 		min-width: 0;
 		overflow: hidden;
 		color: var(--color-quiet);
-		font-size: 12px;
+		font-size: 12.5px;
 		line-height: 1.3;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -3372,9 +3372,9 @@
 
 	.rail-search-kbd {
 		flex: none;
-		padding: 2px 4px;
+		padding: 2px 5px;
 		border: 1px solid var(--color-chip-line);
-		border-radius: 4px;
+		border-radius: 5px;
 		background: var(--color-chip);
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
@@ -3393,8 +3393,8 @@
 
 	.rail-section {
 		display: block;
-		margin: 12px 2px 3px;
-		padding-top: 12px;
+		margin: 12px 0 4px;
+		padding: 12px 8px 0;
 		border-top: 1px solid var(--color-line);
 		color: var(--color-quiet);
 		font-family: var(--font-sans);
@@ -3415,10 +3415,10 @@
 		width: 100%;
 		height: 36px;
 		margin: 0;
-		padding: 0 7px;
+		padding: 0 8px;
 		overflow: clip;
 		border: 0;
-		border-radius: 6px;
+		border-radius: 8px;
 		background: transparent;
 		color: var(--color-muted);
 		font-family: inherit;
@@ -3472,7 +3472,7 @@
 		overflow: hidden;
 		color: var(--color-ink);
 		font-size: 12.5px;
-		font-weight: 450;
+		font-weight: 500;
 		letter-spacing: -0.005em;
 		line-height: 1.25;
 		text-overflow: ellipsis;
@@ -3485,7 +3485,7 @@
 		overflow: hidden;
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
-		font-size: 9.5px;
+		font-size: 10px;
 		line-height: 1.3;
 		letter-spacing: -0.01em;
 		text-overflow: ellipsis;
@@ -3596,7 +3596,7 @@
 
 	.rail-actions {
 		flex: none;
-		margin: 10px 2px 0;
+		margin: 10px 0 0;
 		padding-top: 8px;
 		border-top: 1px solid var(--color-line);
 	}
@@ -3623,7 +3623,7 @@
 		flex-direction: column;
 		gap: 2px;
 		margin: 0;
-		padding: 8px 10px;
+		padding: 8px 12px;
 		border-top: 1px solid var(--color-line);
 	}
 
