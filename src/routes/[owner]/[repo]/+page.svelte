@@ -550,6 +550,7 @@
 					bind:nodes
 					bind:edges
 					highlightNodeId={selectedNumber}
+					rightInset={drawerOpen ? 476 : 0}
 					onissueclick={handleIssueClick}
 					onpaneclick={closeDrawer}
 				/>
