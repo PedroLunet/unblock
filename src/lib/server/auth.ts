@@ -36,6 +36,12 @@ export interface Session extends SessionUser {
 	token: string;
 	issuedAt: number;
 	version?: number;
+	/** Present when the OAuth App issues expiring user access tokens. */
+	refreshToken?: string;
+	/** Epoch ms when `token` expires; absent for non-expiring tokens. */
+	tokenExpiresAt?: number;
+	/** Epoch ms when `refreshToken` expires; absent when GitHub did not say. */
+	refreshTokenExpiresAt?: number;
 }
 
 export interface OAuthState {
@@ -55,6 +61,9 @@ interface PendingOAuthState extends OAuthState {
 export interface OAuthToken {
 	token: string;
 	scopes: string[];
+	refreshToken?: string;
+	tokenExpiresAt?: number;
+	refreshTokenExpiresAt?: number;
 }
 
 interface AuthConfig {
@@ -148,6 +157,10 @@ function isSession(value: unknown): value is Session {
 		typeof session.avatarUrl === 'string' &&
 		typeof session.issuedAt === 'number' &&
 		(session.version === undefined || typeof session.version === 'number') &&
+		(session.refreshToken === undefined || typeof session.refreshToken === 'string') &&
+		(session.tokenExpiresAt === undefined || typeof session.tokenExpiresAt === 'number') &&
+		(session.refreshTokenExpiresAt === undefined ||
+			typeof session.refreshTokenExpiresAt === 'number') &&
 		Array.isArray(session.scopes) &&
 		session.scopes.every((scope) => typeof scope === 'string')
 	);
@@ -206,11 +219,19 @@ export async function readSession(cookies: Cookies): Promise<Session | null> {
 export async function writeSession(
 	cookies: Cookies,
 	user: SessionUser,
-	token: string
+	token: OAuthToken
 ): Promise<void> {
 	const config = authConfig();
 	if (!config) throw new Error('GitHub sign-in is not configured');
-	const session: Session = { ...user, token, issuedAt: Date.now(), version: SESSION_VERSION };
+	const session: Session = {
+		...user,
+		token: token.token,
+		issuedAt: Date.now(),
+		version: SESSION_VERSION,
+		refreshToken: token.refreshToken,
+		tokenExpiresAt: token.tokenExpiresAt,
+		refreshTokenExpiresAt: token.refreshTokenExpiresAt
+	};
 	await setSessionCookie(cookies, session, config.sessionSecret);
 }
 
@@ -346,38 +367,66 @@ export function oauthAuthorizeUrl(
 	return url.toString();
 }
 
-export async function exchangeCode(code: string, redirectUri: string): Promise<OAuthToken> {
-	const config = authConfig();
-	if (!config) throw new Error('GitHub sign-in is not configured');
+interface OAuthTokenPayload {
+	access_token?: string;
+	refresh_token?: string;
+	expires_in?: number | string;
+	refresh_token_expires_in?: number | string;
+	scope?: string;
+	error?: string;
+	error_description?: string;
+}
+
+function expiryFromSeconds(value: unknown, now: number): number | undefined {
+	const seconds = typeof value === 'number' ? value : Number(value);
+	if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+	return now + seconds * 1000;
+}
+
+async function requestOAuthToken(
+	body: URLSearchParams,
+	action: 'exchange' | 'refresh'
+): Promise<OAuthToken> {
 	const response = await fetch(GITHUB_TOKEN_URL, {
 		method: 'POST',
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/x-www-form-urlencoded'
 		},
-		body: new URLSearchParams({
+		body
+	});
+	if (!response.ok) {
+		throw new Error(`GitHub token ${action} failed (${response.status})`);
+	}
+	const payload = await response.json<OAuthTokenPayload>();
+	if (!payload.access_token) {
+		throw new Error(payload.error_description ?? payload.error ?? 'No access token returned');
+	}
+	const now = Date.now();
+	return {
+		token: payload.access_token,
+		scopes: payload.scope ? payload.scope.split(/[,\s]+/).filter(Boolean) : [],
+		refreshToken:
+			typeof payload.refresh_token === 'string' && payload.refresh_token.length > 0
+				? payload.refresh_token
+				: undefined,
+		tokenExpiresAt: expiryFromSeconds(payload.expires_in, now),
+		refreshTokenExpiresAt: expiryFromSeconds(payload.refresh_token_expires_in, now)
+	};
+}
+
+export async function exchangeCode(code: string, redirectUri: string): Promise<OAuthToken> {
+	const config = authConfig();
+	if (!config) throw new Error('GitHub sign-in is not configured');
+	return requestOAuthToken(
+		new URLSearchParams({
 			client_id: config.clientId,
 			client_secret: config.clientSecret,
 			code,
 			redirect_uri: redirectUri
-		})
-	});
-	if (!response.ok) {
-		throw new Error(`GitHub token exchange failed (${response.status})`);
-	}
-	const payload = await response.json<{
-		access_token?: string;
-		scope?: string;
-		error?: string;
-		error_description?: string;
-	}>();
-	if (!payload.access_token) {
-		throw new Error(payload.error_description ?? payload.error ?? 'No access token returned');
-	}
-	return {
-		token: payload.access_token,
-		scopes: payload.scope ? payload.scope.split(/[,\s]+/).filter(Boolean) : []
-	};
+		}),
+		'exchange'
+	);
 }
 
 export interface GitHubProfile {
