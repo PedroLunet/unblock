@@ -1013,6 +1013,195 @@
 		document.documentElement.classList.toggle('rail-dock-armed', next);
 	}
 
+	function dockFloatingToEdge(): void {
+		const rail = railEl;
+		if (!rail) return;
+		rail.classList.remove('is-dragging');
+		applyFloating(false);
+	}
+
+	function sanitizeCloneTree(root: HTMLElement): void {
+		for (const el of [root, ...root.querySelectorAll<HTMLElement>('*')]) {
+			el.removeAttribute('id');
+			el.removeAttribute('style');
+			el.removeAttribute('inert');
+			el.removeAttribute('tabindex');
+			for (const attr of Array.from(el.attributes)) {
+				if (attr.name.startsWith('aria-') || attr.name.startsWith('on')) {
+					el.removeAttribute(attr.name);
+				}
+			}
+		}
+	}
+
+	function captureDockMorph(): DockMorphStart | null {
+		const rail = railEl;
+		if (!rail) return null;
+		const styles = getComputedStyle(rail);
+		return {
+			left: styles.left,
+			top: styles.top,
+			width: styles.width,
+			height: styles.height,
+			transform: styles.transform,
+			borderRadius: styles.borderRadius,
+			borderTopWidth: styles.borderTopWidth,
+			borderRightColor: styles.borderRightColor,
+			borderBottomWidth: styles.borderBottomWidth,
+			borderLeftWidth: styles.borderLeftWidth,
+			boxShadow: styles.boxShadow,
+			compact: rail.classList.contains('is-compact'),
+			dense: rail.classList.contains('is-dense')
+		};
+	}
+
+	function finishDockTransition(): void {
+		dockTransitionToken++;
+		dockTransitionCleanup?.();
+		dockTransitionCleanup = null;
+		dockMorphDensity = null;
+		railEl?.classList.remove('is-docking');
+	}
+
+	function startDockPromote(rail: HTMLElement, token: number): void {
+		if (token !== dockTransitionToken) return;
+		const animations: Animation[] = [];
+		for (const child of rail.querySelectorAll<HTMLElement>('.rail-main, .rail-foot')) {
+			animations.push(
+				child.animate(
+					[
+						{ opacity: 0.55, filter: 'saturate(0.6) brightness(0.92)' },
+						{ opacity: 1, filter: 'none' }
+					],
+					{ duration: DOCK_SETTLE_MS, easing: DOCK_SETTLE_EASE }
+				)
+			);
+		}
+
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const finish = () => {
+			if (token !== dockTransitionToken) return;
+			finishDockTransition();
+		};
+		dockTransitionCleanup = () => {
+			if (timer !== null) clearTimeout(timer);
+			for (const animation of animations) animation.cancel();
+		};
+		timer = setTimeout(finish, DOCK_PROMOTE_CLEANUP_MS);
+		if (animations.length) {
+			Promise.all(animations.map((animation) => animation.finished)).then(finish, () => {});
+		} else {
+			finish();
+		}
+	}
+
+	function startDockMorph(rail: HTMLElement, start: DockMorphStart, token: number): void {
+		if (token !== dockTransitionToken) return;
+		dockMorphDensity = { compact: start.compact, dense: start.dense };
+		const targetWidth = railCollapsed ? 64 : railExpandedWidth();
+		const targetHeight = window.innerHeight;
+		const morph = rail.animate(
+			[
+				{
+					left: start.left,
+					top: start.top,
+					width: start.width,
+					height: start.height,
+					transform: start.transform,
+					borderRadius: start.borderRadius,
+					borderTopWidth: start.borderTopWidth,
+					borderRightColor: start.borderRightColor,
+					borderBottomWidth: start.borderBottomWidth,
+					borderLeftWidth: start.borderLeftWidth,
+					boxShadow: start.boxShadow
+				},
+				{
+					left: '0px',
+					top: '0px',
+					width: `${targetWidth}px`,
+					height: `${targetHeight}px`,
+					transform: 'translate3d(0px, 0px, 0px)',
+					borderRadius: '0px',
+					borderTopWidth: '0px',
+					borderRightColor: 'rgba(255, 253, 250, 0.09)',
+					borderBottomWidth: '0px',
+					borderLeftWidth: '0px',
+					boxShadow: 'none'
+				}
+			],
+			{ duration: DOCK_MORPH_MS, easing: DOCK_MORPH_EASE, fill: 'forwards' }
+		);
+
+		let frame: number | null = null;
+		const trackDensity = () => {
+			frame = null;
+			if (token !== dockTransitionToken) return;
+			const height = rail.getBoundingClientRect().height;
+			const compact = !railCollapsed && height < RAIL_FLOAT_COMPACT_BELOW;
+			const dense = !railCollapsed && height < RAIL_FLOAT_DENSE_BELOW;
+			if (
+				!dockMorphDensity ||
+				dockMorphDensity.compact !== compact ||
+				dockMorphDensity.dense !== dense
+			) {
+				dockMorphDensity = { compact, dense };
+			}
+			if (height < targetHeight - 0.5 && morph.playState === 'running') {
+				frame = requestAnimationFrame(trackDensity);
+			}
+		};
+		frame = requestAnimationFrame(trackDensity);
+
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const finish = () => {
+			if (token !== dockTransitionToken) return;
+			finishDockTransition();
+		};
+		dockTransitionCleanup = () => {
+			if (timer !== null) clearTimeout(timer);
+			if (frame !== null) cancelAnimationFrame(frame);
+			frame = null;
+			morph.cancel();
+		};
+		timer = setTimeout(finish, DOCK_MORPH_CLEANUP_MS);
+		morph.finished.then(finish, () => {});
+	}
+
+	function prepareDockPreview(): void {
+		const preview = dockPreviewEl;
+		if (!preview) return;
+		const rail = railEl;
+		const ghost = document.createElement('div');
+		ghost.className = 'rail-dock-ghost';
+		if (rail && !railCollapsed) {
+			for (const selector of ['.rail-main', '.rail-foot']) {
+				const source = rail.querySelector<HTMLElement>(selector);
+				if (!source) continue;
+				const clone = source.cloneNode(true) as HTMLElement;
+				sanitizeCloneTree(clone);
+				for (const control of clone.querySelectorAll(
+					'.rail-grip, .rail-resize, .rail-resize-y, .rail-bubble'
+				)) {
+					control.remove();
+				}
+				ghost.appendChild(clone);
+			}
+		}
+		if (!ghost.childElementCount) {
+			const strip = document.createElement('div');
+			strip.className = 'rail-dock-ghost-strip';
+			const img = document.createElement('img');
+			img.src = mark;
+			img.alt = '';
+			img.width = 22;
+			img.height = 22;
+			img.draggable = false;
+			strip.appendChild(img);
+			ghost.appendChild(strip);
+		}
+		preview.replaceChildren(ghost);
+	}
+
 	function pushFloatSample(x: number, y: number, t: number): void {
 		if (!floatDrag) return;
 		floatDrag.samples.push({ x, y, t });
@@ -1914,6 +2103,8 @@
 	</button>
 
 </nav>
+
+<div class="rail-dock-preview" aria-hidden="true" inert bind:this={dockPreviewEl}></div>
 
 {#if isMobile && panelOpen}
 	<button
