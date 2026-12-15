@@ -1,3 +1,4 @@
+import { refreshSessionToken } from '#lib/auth/refresh.ts';
 import { recents } from '#lib/github/recents.svelte.ts';
 import { clearRepoCache } from '#lib/github/storage.ts';
 
@@ -11,6 +12,8 @@ export interface SessionUser {
 export interface SessionInfo {
 	configured: boolean;
 	user: SessionUser | null;
+	/** The server says the expiring GitHub token is due for a refresh. */
+	refreshDue?: boolean;
 }
 
 /** Retry a failed session check briefly before treating the app as offline. */
@@ -73,6 +76,10 @@ class SessionStore {
 		const info = await response.json<SessionInfo>();
 		this.configured = info.configured === true;
 		this.user = info.user ?? null;
+		if (info.refreshDue === true) {
+			const refreshed = await refreshSessionToken();
+			if (refreshed) this.reauthRequired = false;
+		}
 		return { configured: this.configured, user: this.user };
 	}
 
