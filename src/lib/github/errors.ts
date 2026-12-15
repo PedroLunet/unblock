@@ -13,19 +13,33 @@ export class GithubError extends Error {
 	}
 }
 
+export interface SessionFailure {
+	message: string;
+	/** The proxy says this token expired and a stored refresh token can renew it. */
+	refreshable: boolean;
+}
+
 /**
- * Build the copy for a 401 from the GraphQL proxy. GitHub returns 401 when
- * this device's token was revoked or is otherwise invalid; the session on
- * other devices is independent.
+ * Read the copy for a 401 from the GraphQL proxy. GitHub returns 401 when
+ * this device's token expired or was revoked; the session on other devices is
+ * independent.
  */
-export async function sessionFailureMessage(response: Response): Promise<string> {
-	let reason: unknown;
+export async function readSessionFailure(response: Response): Promise<SessionFailure> {
+	let body: { reason?: unknown; refreshable?: unknown } | null = null;
 	try {
-		reason = (await response.json<{ reason?: unknown } | null>())?.reason;
+		body = await response.json<{ reason?: unknown; refreshable?: unknown } | null>();
 	} catch {
 		// An empty or non-JSON body still means the session was rejected.
 	}
-	return reason === 'revoked'
-		? "GitHub revoked this device's authorization. Sign in again to continue."
-		: 'Your GitHub session has expired. Sign in again to continue.';
+	return {
+		message:
+			body?.reason === 'revoked'
+				? "GitHub revoked this device's authorization. Sign in again to continue."
+				: 'Your GitHub session has expired. Sign in again to continue.',
+		refreshable: body?.refreshable === true
+	};
+}
+
+export async function sessionFailureMessage(response: Response): Promise<string> {
+	return (await readSessionFailure(response)).message;
 }

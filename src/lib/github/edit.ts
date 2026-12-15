@@ -1,5 +1,6 @@
 import { resolve } from '$app/paths';
-import { GithubError, sessionFailureMessage } from './errors';
+import { refreshSessionToken } from '#lib/auth/refresh.ts';
+import { GithubError, readSessionFailure } from './errors';
 import type { GitHubUser, IssueState, LabelInfo, MilestoneInfo } from './types';
 
 const GITHUB_GRAPHQL_PROXY = resolve('/api/github/graphql');
@@ -24,10 +25,9 @@ function delay(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function gqlOnce<T>(query: string, variables: Record<string, unknown>): Promise<T> {
-	let res: Response;
+async function sendGql(query: string, variables: Record<string, unknown>): Promise<Response> {
 	try {
-		res = await fetch(GITHUB_GRAPHQL_PROXY, {
+		return await fetch(GITHUB_GRAPHQL_PROXY, {
 			method: 'POST',
 			credentials: 'same-origin',
 			headers: { 'Content-Type': 'application/json' },
@@ -36,8 +36,19 @@ async function gqlOnce<T>(query: string, variables: Record<string, unknown>): Pr
 	} catch (err) {
 		throw new GithubError('network', `Could not reach GitHub: ${(err as Error).message}`);
 	}
+}
+
+async function gqlOnce<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+	let res = await sendGql(query, variables);
 	if (res.status === 401) {
-		throw new GithubError('auth', await sessionFailureMessage(res), 401);
+		let failure = await readSessionFailure(res);
+		if (failure.refreshable && (await refreshSessionToken())) {
+			res = await sendGql(query, variables);
+			if (res.status === 401) failure = await readSessionFailure(res);
+		}
+		if (res.status === 401) {
+			throw new GithubError('auth', failure.message, 401);
+		}
 	}
 	if (res.status === 403 || res.status === 429) {
 		throw new GithubError(

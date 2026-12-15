@@ -1,7 +1,8 @@
 import { resolve } from '$app/paths';
+import { refreshSessionToken } from '#lib/auth/refresh.ts';
 import { assignmentStart } from './assignments';
 import type { AssignmentEvent } from './assignments';
-import { GithubError, sessionFailureMessage } from './errors';
+import { GithubError, readSessionFailure } from './errors';
 import type {
 	LinkedPR,
 	IssueRecord,
@@ -35,16 +36,9 @@ interface GqlResponse<T> {
 	errors?: GqlErrorLike[];
 }
 
-async function gql<T>(
-	ctx: GqlCtx,
-	query: string,
-	variables: Record<string, unknown>,
-	opts: { tolerateMissing?: boolean } = {}
-): Promise<T> {
-	ctx.requestCount++;
-	let res: Response;
+async function sendGql(query: string, variables: Record<string, unknown>): Promise<Response> {
 	try {
-		res = await fetch(GITHUB_GRAPHQL_PROXY, {
+		return await fetch(GITHUB_GRAPHQL_PROXY, {
 			method: 'POST',
 			credentials: 'same-origin',
 			headers: {
@@ -55,8 +49,26 @@ async function gql<T>(
 	} catch (err) {
 		throw new GithubError('network', `Could not reach GitHub: ${(err as Error).message}`);
 	}
+}
+
+async function gql<T>(
+	ctx: GqlCtx,
+	query: string,
+	variables: Record<string, unknown>,
+	opts: { tolerateMissing?: boolean } = {}
+): Promise<T> {
+	ctx.requestCount++;
+	let res = await sendGql(query, variables);
 	if (res.status === 401) {
-		throw new GithubError('auth', await sessionFailureMessage(res), 401);
+		let failure = await readSessionFailure(res);
+		if (failure.refreshable && (await refreshSessionToken())) {
+			ctx.requestCount++;
+			res = await sendGql(query, variables);
+			if (res.status === 401) failure = await readSessionFailure(res);
+		}
+		if (res.status === 401) {
+			throw new GithubError('auth', failure.message, 401);
+		}
 	}
 	if (res.status === 403 || res.status === 429) {
 		throw new GithubError(

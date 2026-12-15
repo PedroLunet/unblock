@@ -44,13 +44,14 @@ they exist, which drowns out real diagnostics. Also run `bun run gen` after a
   to 400 days, so several devices can stay signed in to the same account at
   once. Sessions are independent: signing out only affects the device you are
   on, and a request that started before a sign-in can never overwrite the fresh
-  cookie. GitHub OAuth tokens do not expire or get revoked just because the app
-  is authorized on another device; the only cap is GitHub's limit of ten live
-  tokens per user, app and scope combination, which only matters after signing
-  in on more than ten devices with identical scopes. If a token is revoked
-  (for example from GitHub's authorized-apps settings), the board reports that
-  GitHub sign-in is needed and offers **Sign in again** instead of silently
-  logging the account out.
+  cookie. Expiring GitHub user access tokens (eight-hour access token plus a
+  six-month refresh token) are supported transparently: the refresh token is
+  stored in the same encrypted cookie, refreshed before expiry (once across
+  open tabs), and the GraphQL request retries after rotation. If a token or
+  refresh token is revoked or the refresh token expires (for example from
+  GitHub's authorized-apps settings), the board reports that GitHub sign-in is
+  needed and offers **Sign in again** instead of silently logging the account
+  out.
   Signing in unlocks GraphQL mode: 5,000 req/hr, complete linked-PR and
   native-relationship data, and private repos if you also grant the `repo`
   scope. Public-only editing asks for `public_repo` (requested when "Allow
@@ -77,9 +78,9 @@ they exist, which drowns out real diagnostics. Also run `bun run gen` after a
 If the three variables are absent, the app still runs anonymously and the UI
 reports that sign-in is not configured. Rotating `SESSION_SECRET` invalidates
 every existing session cookie, so only do it when you intend to sign everyone
-out. Do not enable **expiring user access tokens** on the OAuth App: unblock
-stores the access token, not a refresh token, so expiring tokens would force a
-fresh sign-in every eight hours.
+out. Both non-expiring and **expiring user access tokens** are supported on the
+OAuth App; when expiring tokens are enabled, unblock automatically rotates the
+refresh token to keep the session alive.
 
 ## Recent repositories
 

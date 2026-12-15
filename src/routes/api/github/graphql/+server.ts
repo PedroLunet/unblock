@@ -1,4 +1,4 @@
-import { readSession } from '#lib/server/auth.ts';
+import { accessTokenExpiring, readSession, sessionNeedsRefresh } from '#lib/server/auth.ts';
 import type { RequestHandler } from './$types';
 
 const GITHUB_GRAPHQL = 'https://api.github.com/graphql';
@@ -49,12 +49,16 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	// else (rate limits, proxy failures, network errors) leaves it usable.
 	if (upstream.status === 401) {
 		// Do not delete the session cookie here: this response may belong to a
-		// request that started before a fresh sign-in in another tab. The UI
-		// keeps the account and asks for an explicit reauthorization instead.
+		// request that started before a fresh sign-in in another tab. If the
+		// token simply expired and a refresh token is stored, the client
+		// refreshes the cookie once and retries before showing an error. The UI
+		// keeps the account and asks for an explicit reauthorization otherwise.
+		const now = Date.now();
 		return Response.json(
 			{
 				error: 'GitHub rejected this device’s authorization',
-				reason: 'revoked'
+				reason: accessTokenExpiring(session, now) ? 'expired' : 'revoked',
+				refreshable: sessionNeedsRefresh(session, now)
 			},
 			{ status: 401, headers: { 'cache-control': 'no-store' } }
 		);
