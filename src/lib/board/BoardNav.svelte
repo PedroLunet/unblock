@@ -8,6 +8,7 @@
 	import { browser } from '$app/env';
 	import { resolve } from '$app/paths';
 	import AuthControls from '#lib/auth/AuthControls.svelte';
+	import GithubCatButton from '#lib/auth/GithubCatButton.svelte';
 	import { session } from '#lib/auth/session.svelte.ts';
 	import mark from '#lib/assets/unblock-mark.svg';
 	import CommandPalette from '#lib/board/CommandPalette.svelte';
@@ -987,13 +988,9 @@
 					<form method="GET" action={resolve('/auth/github/start')}>
 						<input type="hidden" name="next" value={authNext} />
 						<input type="hidden" name="projects" value="1" />
-						<button type="submit" class="menu-option">
-							<span class="option-copy">
-								<span class="option-label">Sign in to see iterations</span>
-								<span class="option-hint">Needs read access to GitHub Projects</span>
-							</span>
-						</button>
+						<GithubCatButton type="submit" label="Sign in to see iterations" size={18} />
 					</form>
+					<p class="menu-note">Needs read access to GitHub Projects</p>
 				{:else if session.loading}
 					<p class="menu-note menu-loading">
 						<Ring size={11} />

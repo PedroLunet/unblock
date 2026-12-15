@@ -10,6 +10,7 @@
 		updateIssue
 	} from '#lib/github';
 	import type { DependencyRef, IssueRecord, IssueUpdate, LinkedPR, RepoData } from '#lib/github';
+	import GithubCatButton from '#lib/auth/GithubCatButton.svelte';
 	import { cleanNext } from '#lib/auth/next.ts';
 	import { canWriteIssues, session } from '#lib/auth/session.svelte.ts';
 	import { Issue } from 'loadsv';
@@ -280,13 +281,13 @@
 			<form method="GET" action={resolve('/auth/github/start')} class="contents">
 				<input type="hidden" name="next" value={authTarget} />
 				<input type="hidden" name="write" value="1" />
-				<button
+				<GithubCatButton
 					type="submit"
-					class="secondary-action"
+					variant="compact"
+					size={14}
+					label="Sign in to edit"
 					title="Sign in with write access to edit this issue"
-				>
-					Sign in to edit
-				</button>
+				/>
 			</form>
 		{/if}
 		<a class="primary-action" href={issue.url} target="_blank" rel="external noreferrer">

@@ -79,10 +79,7 @@
 			<form class="auth-form" method="GET" action={resolve('/auth/github/start')}>
 				<input type="hidden" name="next" value={target} />
 				<input type="hidden" name="reauth" value="1" />
-				<button type="submit" class="auth-primary">
-					<Icon name="github" size={16} />
-					Reconnect GitHub
-				</button>
+				<GithubCatButton type="submit" label="Reconnect GitHub" size={18} />
 			</form>
 		{:else}
 			<ul class="access-list" aria-label="GitHub access">
@@ -499,36 +496,6 @@
 		gap: 10px;
 	}
 
-	.auth-primary {
-		display: inline-flex;
-		width: 100%;
-		height: 44px;
-		align-items: center;
-		justify-content: center;
-		gap: 8px;
-		padding: 0 16px;
-		border: 0;
-		border-radius: 8px;
-		background: #0b0b0b;
-		color: var(--color-paper);
-		font-family: inherit;
-		font-size: 13px;
-		font-weight: 500;
-		cursor: pointer;
-		transition:
-			background-color 140ms ease,
-			transform 100ms ease;
-	}
-
-	.auth-primary:active {
-		transform: scale(0.985);
-	}
-
-	.auth-primary:focus-visible {
-		outline: 2px solid var(--color-brand-strong);
-		outline-offset: 2px;
-	}
-
 	.auth-note {
 		margin: 0;
 		color: var(--color-quiet);
@@ -579,10 +546,6 @@
 			border-color: #242424;
 			background: #242424;
 		}
-
-		.auth-primary:hover {
-			background: #242424;
-		}
 	}
 
 	@media (pointer: coarse) {
@@ -614,13 +577,11 @@
 		.access-action,
 		.auth-signout,
 		.auth-check,
-		.auth-check::after,
-		.auth-primary {
+		.auth-check::after {
 			transition: none;
 		}
 
-		.auth-signout:active,
-		.auth-primary:active {
+		.auth-signout:active {
 			transform: none;
 		}
 	}

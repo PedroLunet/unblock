@@ -12,6 +12,7 @@
 	import BoardNav from '#lib/board/BoardNav.svelte';
 	import IssueDrawer from '#lib/board/IssueDrawer.svelte';
 	import RefreshNotice from '#lib/board/RefreshNotice.svelte';
+	import GithubCatButton from '#lib/auth/GithubCatButton.svelte';
 	import { authFailureMessage } from '#lib/auth/messages.ts';
 	import { cleanNext } from '#lib/auth/next.ts';
 	import { session, canReadProjects } from '#lib/auth/session.svelte.ts';
@@ -28,7 +29,6 @@
 	} from '#lib/github';
 	import { recents } from '#lib/github/recents.svelte.ts';
 	import { clearRepoCache } from '#lib/github/storage.ts';
-	import Icon from '#lib/ui/Icon.svelte';
 	import type {
 		FetchScope,
 		GithubErrorKind,
@@ -580,10 +580,12 @@
 									<form method="GET" action={resolve('/auth/github/start')}>
 										<input type="hidden" name="next" value={cleanNext(authNext)} />
 										<input type="hidden" name="private" value="1" />
-										<button type="submit" class="board-action is-github">
-											<Icon name="github" size={13} />
-											{privateAccessLabel}
-										</button>
+										<GithubCatButton
+											type="submit"
+											variant="compact"
+											size={14}
+											label={privateAccessLabel}
+										/>
 									</form>
 								{/if}
 								<a class="board-action" href={resolve('/')}>Try another repository</a>
@@ -592,10 +594,12 @@
 									<form method="GET" action={resolve('/auth/github/start')}>
 										<input type="hidden" name="next" value={cleanNext(authNext)} />
 										<input type="hidden" name="reauth" value="1" />
-										<button type="submit" class="board-action is-github">
-											<Icon name="github" size={13} />
-											{signInLabel}
-										</button>
+										<GithubCatButton
+											type="submit"
+											variant="compact"
+											size={14}
+											label={signInLabel}
+										/>
 									</form>
 								{/if}
 								<button type="button" class="board-action" onclick={retry}>Retry</button>
@@ -620,10 +624,7 @@
 								<form method="GET" action={resolve('/auth/github/start')}>
 									<input type="hidden" name="next" value={cleanNext(authNext)} />
 									<input type="hidden" name="reauth" value="1" />
-									<button type="submit" class="board-action is-github">
-										<Icon name="github" size={13} />
-										Try again
-									</button>
+									<GithubCatButton type="submit" variant="compact" size={14} label="Try again" />
 								</form>
 							{/if}
 							<button type="button" class="board-action" onclick={dismissAuthFailure}>
@@ -860,12 +861,6 @@
 		color: var(--color-paper);
 	}
 
-	.board-action.is-github {
-		border-color: #0b0b0b;
-		background: #0b0b0b;
-		color: var(--color-paper);
-	}
-
 	@media (hover: hover) and (pointer: fine) {
 		.board-action:hover {
 			background: var(--color-chip);
@@ -873,11 +868,6 @@
 
 		.board-action.is-primary:hover {
 			background: var(--color-brand-deep);
-		}
-
-		.board-action.is-github:hover {
-			border-color: #242424;
-			background: #242424;
 		}
 	}
 
