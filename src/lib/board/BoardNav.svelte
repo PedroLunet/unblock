@@ -2104,7 +2104,7 @@
 				target="_blank"
 				rel="external noreferrer"
 				aria-label={`Open ${owner}/${repo} on GitHub`}
-				title={railHint ? `${owner}/${repo} on GitHub` : undefined}
+				title={railHint || floatCondensed ? `${owner}/${repo} on GitHub` : undefined}
 			>
 				<span class="rail-icon"><Icon name="github" size={15} /></span>
 				<span class="repo-name">{owner}/{repo}</span>
@@ -2117,19 +2117,19 @@
 				<div class="rail-overview-wrap" inert={railCollapsed}>
 					<div class="rail-overview" role="region" aria-label="Board summary">
 						<dl class="overview-grid">
-							<div class="overview-stat">
+							<div class="overview-stat" title="Issues">
 								<dt>Issues</dt>
 								<dd>{counts?.issues ?? '—'}</dd>
 							</div>
-							<div class="overview-stat">
+							<div class="overview-stat" title="Dependencies">
 								<dt>Dependencies</dt>
 								<dd>{counts?.edges ?? '—'}</dd>
 							</div>
-							<div class="overview-stat">
+							<div class="overview-stat" title="Chains">
 								<dt>Chains</dt>
 								<dd>{counts?.chains ?? '—'}</dd>
 							</div>
-							<div class="overview-stat">
+							<div class="overview-stat" title="Independent">
 								<dt>Independent</dt>
 								<dd>{counts?.independent ?? '—'}</dd>
 							</div>
@@ -2140,11 +2140,13 @@
 							class:is-warning={warnings.length > 0}
 							aria-haspopup="dialog"
 							aria-expanded={menu === 'stats'}
+							aria-label={notesValue}
+							title={floatCondensed ? notesValue : undefined}
 							onclick={(event) => toggleMenu('stats', event.currentTarget)}
 						>
 							<Icon name={warnings.length > 0 ? 'alert' : 'info'} size={12} />
-							{notesValue}
-							<Icon name="chevron-right" size={12} />
+							<span class="overview-notes-label">{notesValue}</span>
+							<Icon name="chevron-right" size={12} class="overview-notes-chevron" />
 						</button>
 					</div>
 				</div>
@@ -2357,7 +2359,7 @@
 			aria-haspopup="dialog"
 			aria-expanded={menu === 'account'}
 			aria-label={`GitHub account. ${accountValue}`}
-			title={railHint ? `GitHub account · ${accountValue}` : undefined}
+			title={railHint || floatCondensed ? `GitHub account · ${accountValue}` : undefined}
 			onclick={(event) => toggleMenu('account', event.currentTarget)}
 		>
 			{#if session.loading}
@@ -2392,7 +2394,11 @@
 			aria-controls="board-controls-panel"
 			aria-expanded={!railCollapsed}
 			aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-			title={railHint ? 'Expand sidebar' : undefined}
+			title={railHint || floatCondensed
+				? railCollapsed
+					? 'Expand sidebar'
+					: 'Collapse sidebar'
+				: undefined}
 			onclick={toggleCollapsed}
 		>
 			<span class="rail-icon">
@@ -4953,7 +4959,236 @@
 
 	/* The collapsed state sets its own transition shorthands; give reduced
 	   motion the last word for every crossfade it introduces. */
+	/* ------------------------------------------------------------------ */
+	/* Vertical density for the floating rail                              */
+	/* Shortening the card folds secondary chrome away instead of letting  */
+	/* the controls clip or scroll: repo becomes an icon, stats become a   */
+	/* quiet values strip with a notes icon, and the footer turns into one */
+	/* line of icon buttons. The dense step drops the overview entirely.   */
+	/* ------------------------------------------------------------------ */
+
+	.rail.is-compact .rail-main {
+		padding: 10px 12px 6px;
+	}
+
+	.rail.is-compact .rail-head {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto auto;
+		grid-template-areas: 'brand repo grip';
+		align-items: center;
+		gap: 2px;
+		padding-bottom: 4px;
+	}
+
+	.rail.is-compact .rail-brand {
+		grid-area: brand;
+		height: 34px;
+		padding: 0 8px;
+		gap: 7px;
+	}
+
+	.rail.is-compact .rail-grip {
+		grid-area: grip;
+		position: static;
+		width: 28px;
+		height: 28px;
+	}
+
+	.rail.is-compact .rail-repo {
+		grid-area: repo;
+		justify-content: center;
+		width: 30px;
+		height: 30px;
+		padding: 0;
+		gap: 0;
+	}
+
+	.rail.is-compact .rail-repo .repo-name,
+	.rail.is-compact .rail-repo .rail-trailing {
+		display: none;
+	}
+
+	.rail.is-compact .rail-overview {
+		flex-direction: row;
+		align-items: center;
+		gap: 6px;
+		margin: 0;
+		padding: 7px 8px 5px;
+	}
+
+	.rail.is-compact .overview-grid {
+		display: flex;
+		align-items: center;
+		gap: 0;
+		flex: 1;
+		min-width: 0;
+		margin: 0;
+	}
+
+	.rail.is-compact .overview-stat {
+		flex: 1 1 0;
+		min-width: 0;
+		justify-content: center;
+		padding: 0 2px;
+	}
+
+	.rail.is-compact .overview-stat + .overview-stat {
+		border-left: 1px solid rgb(255 253 250 / 0.09);
+	}
+
+	.rail.is-compact .overview-stat dt {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	.rail.is-compact .overview-stat dd {
+		color: #b9b9b9;
+		font-size: 11px;
+	}
+
+	.rail.is-compact .overview-notes {
+		flex: none;
+		justify-content: center;
+		width: 26px;
+		height: 26px;
+		min-height: 0;
+		margin: 0;
+		padding: 0;
+		gap: 0;
+		border-radius: 6px;
+	}
+
+	.rail.is-compact .overview-notes-label,
+	.rail.is-compact :global(.overview-notes-chevron) {
+		display: none;
+	}
+
+	.rail.is-compact .rail-section {
+		display: none;
+	}
+
+	.rail.is-compact .rail-group {
+		margin-top: 4px;
+		padding-top: 4px;
+		border-top: 1px solid rgb(255 253 250 / 0.09);
+	}
+
+	.rail.is-compact .rail-item {
+		height: 32px;
+	}
+
+	.rail.is-compact .rail-search-field,
+	.rail.is-compact .rail-search .rail-search-trigger {
+		height: 32px;
+	}
+
+	.rail.is-compact .rail-actions {
+		margin-top: 6px;
+		padding-top: 5px;
+	}
+
+	.rail.is-compact .rail-foot {
+		flex-direction: row;
+		align-items: center;
+		gap: 2px;
+		padding: 6px 12px 8px;
+	}
+
+	.rail.is-compact .rail-foot .rail-item {
+		flex: 1 1 0;
+		justify-content: center;
+		width: auto;
+		height: 34px;
+		padding: 0;
+		gap: 0;
+	}
+
+	.rail.is-compact .rail-foot .rail-label,
+	.rail.is-compact .rail-foot .rail-value,
+	.rail.is-compact .rail-foot .rail-trailing {
+		display: none;
+	}
+
+	.rail.is-dense .rail-overview-wrap {
+		grid-template-rows: 0fr;
+	}
+
+	.rail.is-dense .rail-overview {
+		padding-top: 0;
+		padding-bottom: 0;
+		border-top-width: 0;
+		opacity: 0;
+		visibility: hidden;
+		transition:
+			opacity 110ms var(--rail-out),
+			visibility 0s linear 110ms;
+	}
+
+	.rail.is-dense .rail-main {
+		padding: 8px 12px 4px;
+	}
+
+	.rail.is-dense .rail-head {
+		padding-bottom: 2px;
+	}
+
+	.rail.is-dense .rail-brand {
+		height: 32px;
+	}
+
+	.rail.is-dense .rail-grip {
+		width: 26px;
+		height: 26px;
+	}
+
+	.rail.is-dense .rail-repo {
+		width: 28px;
+		height: 28px;
+	}
+
+	.rail.is-dense .rail-group {
+		margin-top: 3px;
+		padding-top: 3px;
+	}
+
+	.rail.is-dense .rail-item {
+		height: 30px;
+	}
+
+	.rail.is-dense .rail-search-field,
+	.rail.is-dense .rail-search .rail-search-trigger {
+		height: 30px;
+	}
+
+	.rail.is-dense .rail-actions {
+		margin-top: 4px;
+		padding-top: 4px;
+	}
+
+	.rail.is-dense .rail-foot {
+		padding-top: 4px;
+		padding-bottom: 8px;
+	}
+
+	.rail.is-dense .rail-foot .rail-item {
+		height: 30px;
+	}
+
 	@media (prefers-reduced-motion: reduce) {
+		.rail-main,
+		.rail-foot,
+		.rail-grip,
+		.rail-bubble,
+		.rail-resize::after,
+		.rail-resize-left::after,
+		.rail-resize-y::after,
+		.rail-resize-top::after,
+		.rail-dock-preview,
+		:global(.rail-dock-ghost),
 		.rail-overview,
 		.rail-actions .rail-notes,
 		.rail-search .rail-search-trigger,
