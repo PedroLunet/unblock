@@ -1,4 +1,4 @@
-import { authConfigured, publicUser, readSession } from '#lib/server/auth.ts';
+import { authConfigured, publicUser, readSession, sessionNeedsRefresh } from '#lib/server/auth.ts';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ cookies }) => {
@@ -6,7 +6,8 @@ export const GET: RequestHandler = async ({ cookies }) => {
 	return Response.json(
 		{
 			configured: authConfigured(),
-			user: session ? publicUser(session) : null
+			user: session ? publicUser(session) : null,
+			refreshDue: session ? sessionNeedsRefresh(session) : false
 		},
 		{ headers: { 'cache-control': 'no-store' } }
 	);

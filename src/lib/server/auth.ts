@@ -5,10 +5,16 @@ export const SESSION_COOKIE = 'unblock_session';
 export const OAUTH_STATE_COOKIE = 'unblock_oauth';
 /**
  * Browsers cap persistent cookies at 400 days, so this is as long as a
- * "stay signed in" promise can realistically last. The cookie is only
- * written on sign-in, never refreshed in the background.
+ * "stay signed in" promise can realistically last. The cookie is written on
+ * sign-in and when an expiring GitHub token is refreshed, always preserving
+ * the original issuedAt so the 400-day cap is absolute.
  */
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 400;
+/**
+ * Refresh a little before GitHub's eight-hour access-token expiry so a request
+ * already in flight does not race the expiry boundary.
+ */
+const ACCESS_TOKEN_REFRESH_SKEW_MS = 5 * 60 * 1000;
 /**
  * Bumped when the cookie lifetime changes. Older cookies are reissued once
  * so existing sessions pick up the longer expiry without a new sign-in.
@@ -186,11 +192,13 @@ async function openSession(value: string, secret: string): Promise<Session | nul
 
 async function setSessionCookie(cookies: Cookies, session: Session, secret: string): Promise<void> {
 	const value = await sealSession(session, secret);
+	const remainingMs = session.issuedAt + SESSION_MAX_AGE_SECONDS * 1000 - Date.now();
+	const maxAge = Math.max(1, Math.min(SESSION_MAX_AGE_SECONDS, Math.ceil(remainingMs / 1000)));
 	cookies.set(SESSION_COOKIE, value, {
 		path: '/',
 		httpOnly: true,
 		sameSite: 'lax',
-		maxAge: SESSION_MAX_AGE_SECONDS
+		maxAge
 	});
 }
 
@@ -216,6 +224,23 @@ export async function readSession(cookies: Cookies): Promise<Session | null> {
 	return session;
 }
 
+export function hasUsableRefreshToken(session: Session, now = Date.now()): boolean {
+	if (!session.refreshToken) return false;
+	return session.refreshTokenExpiresAt === undefined || session.refreshTokenExpiresAt > now;
+}
+
+/** True when the access token is expired or close enough to refresh first. */
+export function accessTokenExpiring(session: Session, now = Date.now()): boolean {
+	return (
+		session.tokenExpiresAt !== undefined &&
+		session.tokenExpiresAt - now <= ACCESS_TOKEN_REFRESH_SKEW_MS
+	);
+}
+
+export function sessionNeedsRefresh(session: Session, now = Date.now()): boolean {
+	return accessTokenExpiring(session, now) && hasUsableRefreshToken(session, now);
+}
+
 export async function writeSession(
 	cookies: Cookies,
 	user: SessionUser,
@@ -233,6 +258,28 @@ export async function writeSession(
 		refreshTokenExpiresAt: token.refreshTokenExpiresAt
 	};
 	await setSessionCookie(cookies, session, config.sessionSecret);
+}
+
+/**
+ * Rotate an expiring GitHub token using the refresh token in the cookie.
+ * GitHub invalidates both the old refresh token and the old access token once
+ * this succeeds, so the sealed session cookie must be rewritten with the new
+ * pair (while keeping the original identity and issuedAt).
+ */
+export async function refreshSession(cookies: Cookies, session: Session): Promise<Session> {
+	const config = authConfig();
+	if (!config) throw new Error('GitHub sign-in is not configured');
+	if (!session.refreshToken) throw new Error('Session has no refresh token');
+	const refreshed = await refreshOAuthToken(session.refreshToken);
+	const updated: Session = {
+		...session,
+		token: refreshed.token,
+		refreshToken: refreshed.refreshToken,
+		tokenExpiresAt: refreshed.tokenExpiresAt,
+		refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt
+	};
+	await setSessionCookie(cookies, updated, config.sessionSecret);
+	return updated;
 }
 
 export function clearSession(cookies: Cookies): void {
@@ -426,6 +473,20 @@ export async function exchangeCode(code: string, redirectUri: string): Promise<O
 			redirect_uri: redirectUri
 		}),
 		'exchange'
+	);
+}
+
+async function refreshOAuthToken(refreshToken: string): Promise<OAuthToken> {
+	const config = authConfig();
+	if (!config) throw new Error('GitHub sign-in is not configured');
+	return requestOAuthToken(
+		new URLSearchParams({
+			client_id: config.clientId,
+			client_secret: config.clientSecret,
+			grant_type: 'refresh_token',
+			refresh_token: refreshToken
+		}),
+		'refresh'
 	);
 }
 
