@@ -717,6 +717,25 @@
 			padding-left: var(--rail-width);
 		}
 
+		:global(html.rail-floating) .board-shell {
+			padding-left: 0;
+		}
+
+		/* Centre board overlays in the strip left clear by a floating rail on
+		   the left half; BoardNav publishes that edge as --rail-float-chrome-left. */
+		:global(html.rail-floating) .board-alert-stack,
+		:global(html.rail-floating) .board-notice-stack {
+			left: calc(50% + var(--rail-float-chrome-left, 0px) / 2);
+		}
+
+		:global(html.rail-floating) .board-loading {
+			padding-left: calc(24px + var(--rail-float-chrome-left, 0px));
+		}
+
+		:global(html.rail-floating) .board-empty {
+			padding-left: calc(24px + var(--rail-float-chrome-left, 0px));
+		}
+
 		@media (prefers-reduced-motion: no-preference) {
 			:global(html.rail-collapsed) .board-shell {
 				transition-duration: 220ms;
