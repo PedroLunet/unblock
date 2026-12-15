@@ -9,14 +9,17 @@
 		<meta name="color-scheme" content="light" />
 		<meta name="text-scale" content="scale" />
 		<script>
-			// Apply the persisted rail width before first paint so a collapsed
-			// workspace never flashes open while Svelte hydrates.
+			// Apply the persisted rail width and dock mode before first paint so a
+			// collapsed or floating workspace never flashes while Svelte hydrates.
 			try {
 				if (localStorage.getItem('unblock:rail-collapsed') === '1') {
 					document.documentElement.classList.add('rail-collapsed');
 				}
+				if (localStorage.getItem('unblock:rail-floating') === '1') {
+					document.documentElement.classList.add('rail-floating');
+				}
 			} catch {
-				// Storage may be blocked; the rail simply starts expanded.
+				// Storage may be blocked; the rail simply starts docked and expanded.
 			}
 		</script>
 		%sveltekit.head%
