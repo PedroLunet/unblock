@@ -17,6 +17,8 @@
 		nodes: BoardNode[];
 		edges: Edge[];
 		highlightNodeId?: number | null;
+		/** Width at the canvas right edge occupied by an open desktop drawer. */
+		rightInset?: number;
 		onissueclick: (issueNumber: number) => void;
 		onpaneclick: () => void;
 	}
@@ -25,6 +27,7 @@
 		nodes = $bindable(),
 		edges = $bindable(),
 		highlightNodeId = null,
+		rightInset = 0,
 		onissueclick,
 		onpaneclick
 	}: Props = $props();
@@ -47,10 +50,26 @@
 	const OVERVIEW_MIN_ZOOM = 0.62;
 	const COMPACT_ZOOM = 0.95;
 	const COMPACT_QUERY = '(max-width: 767px), (max-height: 540px)';
+	const DESKTOP_RAIL_QUERY = '(min-width: 768px) and (min-height: 541px)';
+	const RAIL_TRANSITION_MS = 280;
+	const RAIL_COLLAPSED_TRANSITION_MS = 220;
 	const FIT_PAD = 24;
 	const FOCUS_DURATION = 300;
+	const CHROME_CLEARANCE = 12;
+	const CHROME_SPRING_DAMPING = 0.8;
+	const CHROME_SPRING_RESPONSE = 0.4;
+
+	interface ChromeSlide {
+		el: HTMLElement;
+		x: number;
+		vx: number;
+		target: number;
+	}
 
 	let surface = $state<HTMLElement | null>(null);
+	let chromeSlides: ChromeSlide[] = [];
+	let chromeFrame: number | null = null;
+	let chromeLastTime = 0;
 	let fitFrame: number | null = null;
 	let fitTimeout: ReturnType<typeof setTimeout> | null = null;
 	let resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -89,17 +108,211 @@
 
 	onDestroy(() => {
 		cancelFit();
+		stopChromeAnimation();
 		if (resizeTimer !== null) clearTimeout(resizeTimer);
 	});
 
 	onMount(() => {
 		lastWidth = window.innerWidth;
+		updateChromePlacement();
 		window.addEventListener('resize', handleResize);
-		return () => window.removeEventListener('resize', handleResize);
+		window.addEventListener('unblock:railgeometry', updateChromePlacement);
+		window.addEventListener('transitionend', handleTransitionEnd);
+		return () => {
+			window.removeEventListener('resize', handleResize);
+			window.removeEventListener('unblock:railgeometry', updateChromePlacement);
+			window.removeEventListener('transitionend', handleTransitionEnd);
+		};
 	});
+
+	$effect(() => {
+		// The legend mounts/leaves when the board gains or loses dependency edges;
+		// the drawer inset shifts the right-side resting spot while a drawer is open.
+		void hasEdges;
+		void rightInset;
+		updateChromePlacement();
+	});
+
+	function handleTransitionEnd(event: TransitionEvent): void {
+		if (
+			event.target instanceof Element &&
+			event.target.classList.contains('rail') &&
+			['transform', 'top', 'left', 'width', 'height'].includes(event.propertyName)
+		) {
+			updateChromePlacement();
+		}
+	}
+
+	/**
+	 * Keep the legend and zoom controls together on their default left edge
+	 * unless the floating rail actually overlaps either corner they occupy.
+	 * If it does, both move to the right side of the canvas together.
+	 */
+	function updateChromePlacement(): void {
+		let blocked = false;
+		if (surface) {
+			const root = document.documentElement;
+			const rail = document.querySelector<HTMLElement>('.rail');
+			if (
+				window.matchMedia(DESKTOP_RAIL_QUERY).matches &&
+				root.classList.contains('rail-floating') &&
+				!root.classList.contains('rail-collapsed') &&
+				rail
+			) {
+				const railRect = rail.getBoundingClientRect();
+				const hostRect = surface.getBoundingClientRect();
+				if (railRect.width >= 2 && railRect.height >= 2) {
+					const left = railRect.left - hostRect.left - CHROME_CLEARANCE;
+					const right = railRect.right - hostRect.left + CHROME_CLEARANCE;
+					const top = railRect.top - hostRect.top - CHROME_CLEARANCE;
+					const bottom = railRect.bottom - hostRect.top + CHROME_CLEARANCE;
+					const overlaps = (
+						zoneLeft: number,
+						zoneTop: number,
+						zoneRight: number,
+						zoneBottom: number
+					) => left < zoneRight && right > zoneLeft && top < zoneBottom && bottom > zoneTop;
+					const legend = surface.querySelector<HTMLElement>('.board-legend');
+					if (legend) {
+						const panel = legend.closest<HTMLElement>('.svelte-flow__panel');
+						const styles = panel ? getComputedStyle(panel) : null;
+						const marginLeft = Number.parseFloat(styles?.marginLeft ?? '') || 15;
+						const marginTop = Number.parseFloat(styles?.marginTop ?? '') || 15;
+						blocked = overlaps(
+							marginLeft,
+							marginTop,
+							marginLeft + legend.offsetWidth,
+							marginTop + legend.offsetHeight
+						);
+					}
+					if (!blocked) {
+						const controls = surface.querySelector<HTMLElement>('.svelte-flow__controls');
+						if (controls) {
+							const styles = getComputedStyle(controls);
+							const marginLeft = Number.parseFloat(styles.marginLeft) || 15;
+							const marginBottom = Number.parseFloat(styles.marginBottom) || 15;
+							const zoneTop = surface.clientHeight - marginBottom - controls.offsetHeight;
+							blocked = overlaps(
+								marginLeft,
+								zoneTop,
+								marginLeft + controls.offsetWidth,
+								surface.clientHeight - marginBottom
+							);
+						}
+					}
+				}
+			}
+		}
+		syncChromeSlides(blocked);
+	}
+
+	function applyChromeSlide(slide: ChromeSlide): void {
+		slide.el.style.transform =
+			Math.abs(slide.x) < 0.01 ? '' : `translate3d(${slide.x.toFixed(2)}px, 0, 0)`;
+	}
+
+	function stopChromeAnimation(): void {
+		if (chromeFrame === null) return;
+		cancelAnimationFrame(chromeFrame);
+		chromeFrame = null;
+	}
+
+	function startChromeAnimation(): void {
+		const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		if (reduced) {
+			stopChromeAnimation();
+			for (const slide of chromeSlides) {
+				slide.x = slide.target;
+				slide.vx = 0;
+				slide.el.style.willChange = '';
+				applyChromeSlide(slide);
+			}
+			return;
+		}
+		const unsettled = chromeSlides.some(
+			(slide) => Math.abs(slide.x - slide.target) > 0.01 || Math.abs(slide.vx) > 0.01
+		);
+		if (!unsettled) return;
+		for (const slide of chromeSlides) {
+			if (Math.abs(slide.x - slide.target) > 0.01 || Math.abs(slide.vx) > 0.01) {
+				slide.el.style.willChange = 'transform';
+			}
+		}
+		if (chromeFrame !== null) return;
+		chromeLastTime = performance.now();
+		chromeFrame = requestAnimationFrame(stepChromeAnimation);
+	}
+
+	function stepChromeAnimation(now: number): void {
+		const elapsed = Math.max(0, (now - chromeLastTime) / 1000);
+		chromeLastTime = now;
+		const dt = Math.min(elapsed || 1 / 60, 0.05);
+		const omega = (2 * Math.PI) / CHROME_SPRING_RESPONSE;
+		const stiffness = omega * omega;
+		const damping = 2 * CHROME_SPRING_DAMPING * omega;
+		const maxStep = 1 / 240;
+		const steps = Math.max(1, Math.ceil(dt / maxStep));
+		const h = dt / steps;
+		let active = false;
+		for (const slide of chromeSlides) {
+			for (let i = 0; i < steps; i++) {
+				const accel = -stiffness * (slide.x - slide.target) - damping * slide.vx;
+				slide.vx += accel * h;
+				slide.x += slide.vx * h;
+			}
+			if (Math.abs(slide.x - slide.target) < 0.25 && Math.abs(slide.vx) < 1.5) {
+				slide.x = slide.target;
+				slide.vx = 0;
+				slide.el.style.willChange = '';
+			} else {
+				active = true;
+			}
+			applyChromeSlide(slide);
+		}
+		if (active) {
+			chromeFrame = requestAnimationFrame(stepChromeAnimation);
+		} else {
+			chromeFrame = null;
+		}
+	}
+
+	function syncChromeSlides(blocked: boolean): void {
+		if (!surface) {
+			stopChromeAnimation();
+			return;
+		}
+		const elements: HTMLElement[] = [];
+		const legend = surface.querySelector<HTMLElement>('.board-legend');
+		if (legend?.parentElement) elements.push(legend.parentElement);
+		const controls = surface.querySelector<HTMLElement>('.svelte-flow__controls');
+		if (controls) elements.push(controls);
+		chromeSlides = chromeSlides.filter(
+			(slide) => slide.el.isConnected && elements.includes(slide.el)
+		);
+		for (const el of elements) {
+			const styles = getComputedStyle(el);
+			const marginLeft = Number.parseFloat(styles.marginLeft) || 15;
+			const marginRight = Number.parseFloat(styles.marginRight) || 15;
+			const target = blocked
+				? Math.max(0, surface.clientWidth - rightInset - el.offsetWidth - marginLeft - marginRight)
+				: 0;
+			let slide = chromeSlides.find((entry) => entry.el === el);
+			if (!slide) {
+				slide = { el, x: target, vx: 0, target };
+				chromeSlides.push(slide);
+				applyChromeSlide(slide);
+				continue;
+			}
+			if (Math.abs(slide.target - target) > 0.01) {
+				slide.target = target;
+				startChromeAnimation();
+			}
+		}
+	}
 
 	/** Keep the board readable when the window rotates or the rail resizes. */
 	function handleResize(): void {
+		updateChromePlacement();
 		if (Math.abs(window.innerWidth - lastWidth) < 48) return;
 		lastWidth = window.innerWidth;
 		if (resizeTimer !== null) clearTimeout(resizeTimer);
@@ -121,7 +334,7 @@
 			const bounds = getNodesBounds(nodes);
 			const insets = boardInsets();
 			const minRead = minReadZoom();
-			const availableWidth = Math.max(120, width - insets.left - FIT_PAD);
+			const availableWidth = Math.max(120, width - insets.left - insets.right - FIT_PAD);
 			const availableHeight = Math.max(120, height - insets.top - FIT_PAD);
 			const natural = Math.min(
 				availableWidth / Math.max(1, bounds.width),
@@ -170,7 +383,7 @@
 			const bounds = getNodesBounds(nodes);
 			const insets = boardInsets();
 			const minRead = minReadZoom();
-			const availableWidth = Math.max(120, width - insets.left - FIT_PAD);
+			const availableWidth = Math.max(120, width - insets.left - insets.right - FIT_PAD);
 			const availableHeight = Math.max(120, height - insets.top - FIT_PAD);
 			const natural = Math.min(
 				availableWidth / Math.max(1, bounds.width),
@@ -192,14 +405,52 @@
 		}, 200);
 	}
 
-	function boardInsets(): { left: number; top: number } {
+	interface FloatingPanelRect {
+		left: number;
+		right: number;
+		width: number;
+	}
+
+	/** The expanded floating rail's rect in canvas-local pixels, if it is open. */
+	function floatingPanelRect(): FloatingPanelRect | null {
+		if (!surface || !window.matchMedia(DESKTOP_RAIL_QUERY).matches) return null;
+		const root = document.documentElement;
+		if (!root.classList.contains('rail-floating')) return null;
+		// The tiny collapsed bubble is a cursor-sized shortcut, not a panel
+		// worth reserving board space around.
+		if (root.classList.contains('rail-collapsed')) return null;
+		const rail = document.querySelector<HTMLElement>('.rail');
+		if (!rail) return null;
+		const rect = rail.getBoundingClientRect();
+		const host = surface.getBoundingClientRect();
+		if (rect.width < 2 || rect.height < 2) return null;
+		return {
+			left: rect.left - host.left,
+			right: rect.right - host.left,
+			width: rect.width
+		};
+	}
+
+	function boardInsets(): { left: number; right: number; top: number } {
 		const compact = window.matchMedia(COMPACT_QUERY).matches;
 		// Reserve the top band for the legend and the status chip; the board
 		// starts underneath its own chrome instead of colliding with it.
-		if (compact) return { left: 16, top: 84 };
-		// The rail sits in the page layout beside the canvas, so the surface is
-		// already clear of it; only the legend needs a small inset here.
-		return { left: 20, top: 56 };
+		if (compact) return { left: 16, right: 0, top: 84 };
+		let left = 20;
+		let right = 0;
+		const panel = floatingPanelRect();
+		if (panel && surface) {
+			const width = surface.clientWidth;
+			const gap = 16;
+			// A floating card may sit anywhere; keep the board on the wider
+			// remaining side of it instead of always assuming a left column.
+			if (panel.left + panel.width / 2 < width / 2) {
+				left = Math.max(left, panel.right + gap);
+			} else {
+				right = Math.max(right, width - panel.left + gap);
+			}
+		}
+		return { left, right, top: 56 };
 	}
 
 	function minReadZoom(): number {
@@ -221,6 +472,60 @@
 
 	function focusEase(t: number): number {
 		return 1 - (1 - t) ** 3;
+	}
+
+	/** CSS cubic-bezier(0.32, 0.72, 0, 1), matching the rail's layout transition. */
+	function cubicBezier(x1: number, y1: number, x2: number, y2: number): (t: number) => number {
+		const cx = 3 * x1;
+		const bx = 3 * (x2 - x1) - cx;
+		const ax = 1 - cx - bx;
+		const cy = 3 * y1;
+		const by = 3 * (y2 - y1) - cy;
+		const ay = 1 - cy - by;
+		const sampleX = (t: number) => ((ax * t + bx) * t + cx) * t;
+		const sampleY = (t: number) => ((ay * t + by) * t + cy) * t;
+		const slopeX = (t: number) => (3 * ax * t + 2 * bx) * t + cx;
+		return (x: number) => {
+			let t = x;
+			for (let i = 0; i < 6; i++) {
+				const delta = sampleX(t) - x;
+				if (Math.abs(delta) < 1e-4) break;
+				const slope = slopeX(t);
+				if (Math.abs(slope) < 1e-6) break;
+				t -= delta / slope;
+			}
+			t = Math.min(1, Math.max(0, t));
+			return sampleY(t);
+		};
+	}
+
+	const railEase = cubicBezier(0.32, 0.72, 0, 1);
+
+	/**
+	 * Keep the graph anchored on screen while the rail detaches from or rejoins
+	 * the shell layout. The viewport translation cancels the shell padding
+	 * change over the same duration and easing as the CSS transition.
+	 */
+	export function compensateRailChange(nextFloating: boolean): void {
+		if (!surface || !window.matchMedia(DESKTOP_RAIL_QUERY).matches) return;
+		const root = document.documentElement;
+		const railWidth =
+			Number.parseFloat(getComputedStyle(root).getPropertyValue('--rail-width')) || 0;
+		const currentLeft = surface.getBoundingClientRect().left;
+		const nextLeft = nextFloating ? 0 : railWidth;
+		const dx = currentLeft - nextLeft;
+		if (Math.abs(dx) < 1) return;
+		const viewport = flow.getViewport();
+		const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		const duration = reduced
+			? 0
+			: root.classList.contains('rail-collapsed')
+				? RAIL_COLLAPSED_TRANSITION_MS
+				: RAIL_TRANSITION_MS;
+		void flow.setViewport(
+			{ x: viewport.x + dx, y: viewport.y, zoom: viewport.zoom },
+			{ duration, ease: railEase }
+		);
 	}
 
 	/**
@@ -248,10 +553,21 @@
 		const x = node.internals.positionAbsolute.x + width / 2;
 		const y = node.internals.positionAbsolute.y + height / 2;
 		const zoom = Math.max(flow.getZoom(), FOCUS_ZOOM);
-		// The desktop drawer covers the right 460px; keep the focused card clear
-		// of it instead of centering it under the panel.
-		const drawerShift = window.innerWidth >= 1024 ? 220 : 0;
-		void flow.setCenter(x + drawerShift, y, {
+		// Center the focused card in the area left clear by a floating rail and
+		// the 460px desktop drawer, instead of letting either cover the card.
+		const hostWidth = surface?.clientWidth ?? window.innerWidth;
+		let usableLeft = 0;
+		let usableRight = hostWidth;
+		const panel = floatingPanelRect();
+		if (panel) {
+			if (panel.left + panel.width / 2 < hostWidth / 2) usableLeft = panel.right;
+			else usableRight = panel.left;
+		}
+		if (window.innerWidth >= 1024) usableRight = Math.min(usableRight, hostWidth - 460);
+		const usableCenter = (usableLeft + usableRight) / 2;
+		const screenShift = usableCenter - hostWidth / 2;
+		const shift = -screenShift / zoom;
+		void flow.setCenter(x + shift, y, {
 			zoom,
 			duration: FOCUS_DURATION,
 			ease: focusEase
@@ -332,17 +648,14 @@
 		background: #b7aea4;
 	}
 
+	/* Both left-anchored chrome pieces stay at left:0 and slide with transforms
+	   when the floating rail overlaps either corner they occupy. */
+
 	/* The top band belongs to the status chip on a phone; the legend would be
 	   a second piece of chrome saying the same thing. */
 	@media (max-width: 767px), (max-height: 540px) {
 		.board-surface :global(.svelte-flow__panel.top.left) {
 			display: none;
-		}
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.board-legend {
-			transition: none;
 		}
 	}
 </style>

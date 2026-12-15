@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { cubicOut, linear } from 'svelte/easing';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
@@ -19,6 +19,27 @@
 	import Icon from '#lib/ui/Icon.svelte';
 
 	type MenuId = 'scope' | 'milestone' | 'iteration' | 'assignee' | 'stats' | 'account';
+
+	interface FloatPosition {
+		x: number;
+		y: number;
+	}
+
+	interface DockMorphStart {
+		left: string;
+		top: string;
+		width: string;
+		height: string;
+		transform: string;
+		borderRadius: string;
+		borderTopWidth: string;
+		borderRightColor: string;
+		borderBottomWidth: string;
+		borderLeftWidth: string;
+		boxShadow: string;
+		compact: boolean;
+		dense: boolean;
+	}
 
 	interface Props {
 		owner: string;
@@ -47,6 +68,8 @@
 		/** In-scope issues for quick search. */
 		issueIndex?: { number: number; title: string; state: 'open' | 'closed' }[];
 		onissueselect?: (issueNumber: number) => void;
+		/** Called just before the rail detaches from or rejoins the board layout. */
+		onfloatmodechange?: (nextFloating: boolean) => void;
 	}
 
 	let {
@@ -74,12 +97,33 @@
 		onrefresh,
 		onsignout,
 		issueIndex = [],
-		onissueselect
+		onissueselect,
+		onfloatmodechange
 	}: Props = $props();
 
 	const MENU_GAP = 14;
 	const VIEWPORT_PAD = 12;
 	const RAIL_COLLAPSED_KEY = 'unblock:rail-collapsed';
+	const RAIL_FLOATING_KEY = 'unblock:rail-floating';
+	const RAIL_FLOAT_POSITION_KEY = 'unblock:rail-float-position';
+	const RAIL_FLOAT_WIDTH_KEY = 'unblock:rail-float-width';
+	const RAIL_FLOAT_HEIGHT_KEY = 'unblock:rail-float-height';
+	const RAIL_FLOAT_EDGE_PAD = 8;
+	const RAIL_BUBBLE_SIZE = 52;
+	const RAIL_FLOAT_MIN_WIDTH = 240;
+	const RAIL_FLOAT_MAX_WIDTH = 520;
+	const RAIL_FLOAT_MIN_HEIGHT = 330;
+	const RAIL_FLOAT_COMPACT_BELOW = 460;
+	const RAIL_FLOAT_DENSE_BELOW = 400;
+	const RAIL_DOCK_TRIGGER = 28;
+	const FLOATING_DECELERATION = 0.99;
+	const FLOATING_SPRING_RESPONSE = 0.4;
+	const DOCK_MORPH_MS = 280;
+	const DOCK_MORPH_EASE = 'cubic-bezier(0.32, 0.72, 0, 1)';
+	const DOCK_SETTLE_MS = 180;
+	const DOCK_SETTLE_EASE = 'cubic-bezier(0.23, 1, 0.32, 1)';
+	const DOCK_MORPH_CLEANUP_MS = 360;
+	const DOCK_PROMOTE_CLEANUP_MS = 220;
 	const motion = new MediaQuery('(prefers-reduced-motion: reduce)', false);
 	const compact = new MediaQuery('(max-width: 767px), (max-height: 540px)', false);
 	const updatedTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -94,7 +138,80 @@
 		browser ? document.documentElement.classList.contains('rail-collapsed') : false
 	);
 	let railCollapsed = $derived(collapsed && !isMobile);
+	let floating = $state(
+		browser ? document.documentElement.classList.contains('rail-floating') : false
+	);
+	let railFloating = $derived(floating && !isMobile);
+	let floatPos = $state<FloatPosition>(initialFloatPosition());
+	let floatWidth = $state(initialFloatWidth());
+	let floatHeight = $state<number | null>(initialFloatHeight());
+	let floatHeightCustom = readFloatHeight() !== null;
+	let dockPreviewEl = $state<HTMLElement | null>(null);
+	let dockMorphDensity = $state<{ compact: boolean; dense: boolean } | null>(null);
+	let railStyle = $derived.by(() => {
+		const parts: string[] = [];
+		if (railFloating) {
+			const gutter = railGutter();
+			parts.push(`transform:translate3d(${floatPos.x - gutter}px, ${floatPos.y - gutter}px, 0)`);
+		}
+		parts.push(`--rail-float-width:${floatWidth}px`);
+		if (floatHeight !== null) parts.push(`--rail-float-height:${floatHeight}px`);
+		return parts.join(';');
+	});
+	let floatDensity = $derived.by(() => {
+		if (!railFloating || railCollapsed) return 'regular';
+		const height = floatHeight;
+		if (height === null) return 'regular';
+		if (height < RAIL_FLOAT_DENSE_BELOW) return 'dense';
+		if (height < RAIL_FLOAT_COMPACT_BELOW) return 'compact';
+		return 'regular';
+	});
+	let floatCondensed = $derived(floatDensity !== 'regular');
+	let showCompact = $derived(dockMorphDensity ? dockMorphDensity.compact : floatCondensed);
+	let showDense = $derived(dockMorphDensity ? dockMorphDensity.dense : floatDensity === 'dense');
 	let panelOpen = $state(false);
+
+	interface FloatDrag {
+		pointerId: number;
+		mode: 'grip' | 'bubble';
+		handle: HTMLElement;
+		startClientX: number;
+		startClientY: number;
+		originX: number;
+		originY: number;
+		width: number;
+		height: number;
+		moved: boolean;
+		wasAnimating: boolean;
+		samples: { x: number; y: number; t: number }[];
+	}
+
+	type ResizeEdge = 'left' | 'right' | 'top' | 'bottom';
+
+	interface FloatResize {
+		pointerId: number;
+		handle: HTMLElement;
+		edge: ResizeEdge;
+		startClient: number;
+		startSize: number;
+		startX: number;
+		startY: number;
+		startCustom: boolean;
+		moved: boolean;
+		pendingClient: number | null;
+	}
+
+	let floatDrag: FloatDrag | null = null;
+	let floatResize: FloatResize | null = null;
+	let resizeFrame: number | null = null;
+	let floatSpringFrame: number | null = null;
+	let floatVisualX = 0;
+	let floatVisualY = 0;
+	let dockArmed = false;
+	let dockTransitionCleanup: (() => void) | null = null;
+	let dockTransitionToken = 0;
+	let suppressBubbleClick = false;
+	let suppressBubbleTimer: ReturnType<typeof setTimeout> | null = null;
 	let menu = $state<MenuId | null>(null);
 	let railHint = $derived(railCollapsed && menu === null);
 	let shownMenu = $state<MenuId | null>(null);
@@ -110,20 +227,99 @@
 	let alternateShortcut = $derived(isApple ? '⌘⌥K' : 'Ctrl Alt K');
 	let shortcutHint = $derived(`Find an issue · ${shortcut}, ${alternateShortcut} or /`);
 	let keyShortcuts = $derived(isApple ? 'Meta+K Meta+Alt+K /' : 'Control+K Control+Alt+K /');
+	let dockShortcut = $derived(isApple ? '⌘\\' : 'Ctrl \\');
+	let dockKeyShortcuts = $derived(isApple ? 'Meta+\\' : 'Control+\\');
+	let dockLabel = $derived(railFloating ? 'Dock sidebar' : 'Float sidebar');
+	let dockHint = $derived(`${dockLabel} · ${dockShortcut}`);
 
 	onMount(() => {
 		isApple = /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent);
+		const clampedWidth = clampFloatWidth(floatWidth);
+		if (clampedWidth !== floatWidth) floatWidth = clampedWidth;
+		if (floatHeightCustom && floatHeight !== null) {
+			floatHeight = clampFloatHeight(floatHeight);
+		}
+		if (railFloating) {
+			if (!floatHeightCustom || floatHeight === null) {
+				const measured = measureFloatingNaturalHeight();
+				if (measured) floatHeight = measured;
+			}
+			clampFloatNow(false);
+		}
 		const sync = (event: StorageEvent) => {
-			if (event.key !== null && event.key !== RAIL_COLLAPSED_KEY) return;
-			const stored = readCollapsed();
-			if (stored === null || stored === collapsed) return;
-			applyCollapsed(stored, false);
-			if (stored) {
-				closeMenu(false);
+			if (
+				event.key !== null &&
+				event.key !== RAIL_COLLAPSED_KEY &&
+				event.key !== RAIL_FLOATING_KEY &&
+				event.key !== RAIL_FLOAT_POSITION_KEY &&
+				event.key !== RAIL_FLOAT_WIDTH_KEY &&
+				event.key !== RAIL_FLOAT_HEIGHT_KEY
+			) {
+				return;
+			}
+			if (event.key === null || event.key === RAIL_COLLAPSED_KEY) {
+				const stored = readCollapsed();
+				if (stored !== null && stored !== collapsed) {
+					applyCollapsed(stored, false);
+					if (stored) closeMenu(false);
+				}
+			}
+			if (event.key === null || event.key === RAIL_FLOATING_KEY) {
+				const storedFloat = readFloating();
+				if (storedFloat !== null && storedFloat !== floating) {
+					closeMenu(false);
+					applyFloating(storedFloat, false);
+				}
+			}
+			if (event.key === null || event.key === RAIL_FLOAT_WIDTH_KEY) {
+				const storedWidth = readFloatWidth();
+				if (storedWidth !== null && !floatResize && !floatDrag) {
+					const next = clampFloatWidth(storedWidth);
+					if (next !== floatWidth) applyFloatWidth(next, false);
+				}
+			}
+			if (event.key === null || event.key === RAIL_FLOAT_HEIGHT_KEY) {
+				if (!floatResize && !floatDrag) {
+					const storedHeight = readFloatHeight();
+					if (storedHeight !== null) {
+						floatHeightCustom = true;
+						applyFloatHeight(storedHeight, false);
+					} else {
+						resetFloatHeightPreference(false);
+					}
+				}
+			}
+			if (event.key === null || event.key === RAIL_FLOAT_POSITION_KEY) {
+				const storedPos = readFloatPosition();
+				if (storedPos && !floatDrag && !floatResize) {
+					const size = railTargetSize(!railCollapsed);
+					const clamped = clampFloatPosition(storedPos.x, storedPos.y, size.width, size.height);
+					if (clamped.x !== floatPos.x || clamped.y !== floatPos.y) floatPos = clamped;
+				}
 			}
 		};
 		window.addEventListener('storage', sync);
 		return () => window.removeEventListener('storage', sync);
+	});
+
+	onDestroy(() => {
+		stopFloatSpring();
+		cancelResizeFrame();
+		clearSuppressBubble();
+		finishDockTransition();
+		if (floatDrag) detachFloatDrag(floatDrag);
+		if (floatResize) detachFloatResize(floatResize);
+		setDockArmed(false);
+		document.documentElement.style.removeProperty('--rail-float-chrome-left');
+	});
+
+	$effect(() => {
+		syncFloatChromeInset();
+	});
+
+	$effect(() => {
+		const geometry = [railFloating, railCollapsed, floatPos.x, floatPos.y, floatWidth, floatHeight];
+		if (geometry.length > 0) notifyRailGeometry();
 	});
 
 	let wasMobile = false;
@@ -336,6 +532,22 @@
 	 * peek should not overwrite a deliberately collapsed workspace.
 	 */
 	function applyCollapsed(value: boolean, persist = true): void {
+		finishDockTransition();
+		if (value !== collapsed) {
+			settleActiveFloatMotion();
+		}
+		if (value !== collapsed && railFloating && !value) {
+			if (!floatHeightCustom || floatHeight === null) {
+				const measured = measureFloatingNaturalHeight();
+				if (measured) floatHeight = measured;
+			}
+			const size = railTargetSize(true);
+			const clamped = clampFloatPosition(floatPos.x, floatPos.y, size.width, size.height);
+			if (clamped.x !== floatPos.x || clamped.y !== floatPos.y) {
+				floatPos = clamped;
+				writeFloatPosition(clamped);
+			}
+		}
 		collapsed = value;
 		document.documentElement.classList.toggle('rail-collapsed', value);
 		if (!persist) return;
@@ -349,6 +561,1245 @@
 	function toggleCollapsed(): void {
 		closeMenu(false);
 		applyCollapsed(!collapsed);
+	}
+
+	/** `null` means storage is unavailable; callers leave the rail docked. */
+	function readFloating(): boolean | null {
+		try {
+			return localStorage.getItem(RAIL_FLOATING_KEY) === '1';
+		} catch {
+			return null;
+		}
+	}
+
+	function applyFloating(value: boolean, persist = true): void {
+		if (value !== floating) {
+			const fromDrag = !value && dockArmed;
+			finishDockTransition();
+			settleActiveFloatMotion();
+			const morphStart =
+				!value && floating && !isMobile && !motion.current && !fromDrag ? captureDockMorph() : null;
+			if (value) {
+				const nextWidth = clampFloatWidth(floatWidth);
+				if (nextWidth !== floatWidth) {
+					floatWidth = nextWidth;
+					writeFloatWidth(nextWidth);
+				}
+				if (floatHeightCustom && floatHeight !== null) {
+					floatHeight = clampFloatHeight(floatHeight);
+				} else {
+					const measured = measureFloatingNaturalHeight();
+					if (measured) floatHeight = measured;
+				}
+				const size = railTargetSize(!collapsed);
+				const clamped = clampFloatPosition(floatPos.x, floatPos.y, size.width, size.height);
+				if (clamped.x !== floatPos.x || clamped.y !== floatPos.y) {
+					floatPos = clamped;
+					writeFloatPosition(clamped);
+				}
+			}
+			onfloatmodechange?.(value);
+			floating = value;
+			const rail = railEl;
+			if (!value && !isMobile && !motion.current && rail) {
+				rail.classList.add('is-docking');
+				document.documentElement.classList.toggle('rail-floating', false);
+				const token = ++dockTransitionToken;
+				if (fromDrag) {
+					startDockPromote(rail, token);
+				} else if (morphStart) {
+					void tick().then(() => startDockMorph(rail, morphStart, token));
+				} else {
+					finishDockTransition();
+				}
+			} else {
+				document.documentElement.classList.toggle('rail-floating', value);
+			}
+		}
+		if (!persist) return;
+		try {
+			localStorage.setItem(RAIL_FLOATING_KEY, value ? '1' : '0');
+		} catch {
+			// A blocked storage API should not block floating the rail.
+		}
+	}
+
+	function toggleFloating(): void {
+		if (isMobile) return;
+		closeMenu(false);
+		applyFloating(!floating);
+	}
+
+	function railGutter(): number {
+		if (!browser) return 10;
+		const value = Number.parseFloat(
+			getComputedStyle(document.documentElement).getPropertyValue('--rail-float-gutter')
+		);
+		return Number.isFinite(value) ? value : 10;
+	}
+
+	function railExpandedWidth(): number {
+		if (!browser) return 300;
+		const value = Number.parseFloat(
+			getComputedStyle(document.documentElement).getPropertyValue('--rail-expanded-width')
+		);
+		return Number.isFinite(value) ? value : 300;
+	}
+
+	function syncFloatChromeInset(): void {
+		if (!browser) return;
+		const root = document.documentElement;
+		if (!railFloating || railCollapsed) {
+			root.style.removeProperty('--rail-float-chrome-left');
+			return;
+		}
+		const width = floatWidth;
+		if (floatPos.x + width / 2 < window.innerWidth / 2) {
+			root.style.setProperty('--rail-float-chrome-left', `${Math.round(floatPos.x + width)}px`);
+		} else {
+			root.style.removeProperty('--rail-float-chrome-left');
+		}
+	}
+
+	function notifyRailGeometry(): void {
+		if (!browser) return;
+		window.dispatchEvent(new CustomEvent('unblock:railgeometry'));
+	}
+
+	function readFloatWidth(): number | null {
+		if (!browser) return null;
+		try {
+			const raw = localStorage.getItem(RAIL_FLOAT_WIDTH_KEY);
+			if (!raw) return null;
+			const value = Number.parseFloat(raw);
+			return Number.isFinite(value) ? value : null;
+		} catch {
+			return null;
+		}
+	}
+
+	function initialFloatWidth(): number {
+		const stored = readFloatWidth();
+		if (stored !== null) {
+			return browser ? clampFloatWidth(stored) : stored;
+		}
+		return railExpandedWidth();
+	}
+
+	function writeFloatWidth(width: number): void {
+		try {
+			localStorage.setItem(RAIL_FLOAT_WIDTH_KEY, String(Math.round(width)));
+		} catch {
+			// A blocked storage API should not block resizing the floating rail.
+		}
+	}
+
+	function clampFloatWidth(width: number): number {
+		if (!browser)
+			return Math.min(RAIL_FLOAT_MAX_WIDTH, Math.max(RAIL_FLOAT_MIN_WIDTH, Math.round(width)));
+		const maxViewport = Math.max(
+			RAIL_FLOAT_MIN_WIDTH,
+			Math.min(RAIL_FLOAT_MAX_WIDTH, window.innerWidth - RAIL_FLOAT_EDGE_PAD * 2)
+		);
+		return Math.min(maxViewport, Math.max(RAIL_FLOAT_MIN_WIDTH, Math.round(width)));
+	}
+
+	function maxFloatWidthAt(x: number): number {
+		if (!browser) return RAIL_FLOAT_MAX_WIDTH;
+		return Math.max(
+			RAIL_FLOAT_MIN_WIDTH,
+			Math.min(RAIL_FLOAT_MAX_WIDTH, window.innerWidth - RAIL_FLOAT_EDGE_PAD - x)
+		);
+	}
+
+	function applyFloatWidth(rawWidth: number, persist = true): void {
+		const width = clampFloatWidth(rawWidth);
+		if (width === floatWidth) {
+			if (persist) writeFloatWidth(width);
+			return;
+		}
+		floatWidth = width;
+		if (railFloating && !railCollapsed) {
+			const size = railTargetSize(true);
+			const clamped = clampFloatPosition(floatPos.x, floatPos.y, size.width, size.height);
+			if (clamped.x !== floatPos.x || clamped.y !== floatPos.y) {
+				floatPos = clamped;
+				writeFloatPosition(clamped);
+			}
+		}
+		if (persist) writeFloatWidth(width);
+	}
+
+	function readFloatHeight(): number | null {
+		if (!browser) return null;
+		try {
+			const raw = localStorage.getItem(RAIL_FLOAT_HEIGHT_KEY);
+			if (!raw) return null;
+			const value = Number.parseFloat(raw);
+			return Number.isFinite(value) ? value : null;
+		} catch {
+			return null;
+		}
+	}
+
+	function initialFloatHeight(): number | null {
+		const stored = readFloatHeight();
+		if (stored === null) return null;
+		return browser ? clampFloatHeight(stored) : stored;
+	}
+
+	function writeFloatHeight(height: number): void {
+		try {
+			localStorage.setItem(RAIL_FLOAT_HEIGHT_KEY, String(Math.round(height)));
+		} catch {
+			// A blocked storage API should not block resizing the floating rail.
+		}
+	}
+
+	function clearFloatHeightPreference(): void {
+		try {
+			localStorage.removeItem(RAIL_FLOAT_HEIGHT_KEY);
+		} catch {
+			// Storage is optional.
+		}
+	}
+
+	function maxFloatHeight(): number {
+		if (!browser) return 600;
+		return Math.max(RAIL_FLOAT_MIN_HEIGHT, window.innerHeight - railGutter() * 2);
+	}
+
+	function maxFloatHeightAt(y: number): number {
+		if (!browser) return 600;
+		return Math.max(RAIL_FLOAT_MIN_HEIGHT, window.innerHeight - RAIL_FLOAT_EDGE_PAD - y);
+	}
+
+	function clampFloatHeight(height: number): number {
+		return Math.min(maxFloatHeight(), Math.max(RAIL_FLOAT_MIN_HEIGHT, Math.round(height)));
+	}
+
+	function applyFloatHeight(rawHeight: number, persist = true): void {
+		const height = clampFloatHeight(rawHeight);
+		if (height === floatHeight) {
+			if (persist) {
+				floatHeightCustom = true;
+				writeFloatHeight(height);
+			}
+			return;
+		}
+		floatHeight = height;
+		if (railFloating && !railCollapsed) {
+			const size = railTargetSize(true);
+			const clamped = clampFloatPosition(floatPos.x, floatPos.y, size.width, size.height);
+			if (clamped.x !== floatPos.x || clamped.y !== floatPos.y) {
+				floatPos = clamped;
+				writeFloatPosition(clamped);
+			}
+		}
+		if (persist) {
+			floatHeightCustom = true;
+			writeFloatHeight(height);
+		}
+	}
+
+	function resetFloatHeightPreference(persist = true): void {
+		floatHeightCustom = false;
+		if (persist) clearFloatHeightPreference();
+		const regular = measureRegularNaturalHeight();
+		if (!regular) return;
+		const next = clampFloatHeight(regular);
+		floatHeight = next;
+		if (railFloating && !railCollapsed) {
+			const size = railTargetSize(true);
+			const clamped = clampFloatPosition(floatPos.x, floatPos.y, size.width, size.height);
+			if (clamped.x !== floatPos.x || clamped.y !== floatPos.y) {
+				floatPos = clamped;
+				writeFloatPosition(clamped);
+			}
+		}
+	}
+
+	function readFloatPosition(): FloatPosition | null {
+		if (!browser) return null;
+		try {
+			const raw = localStorage.getItem(RAIL_FLOAT_POSITION_KEY);
+			if (!raw) return null;
+			const parsed: unknown = JSON.parse(raw);
+			if (typeof parsed !== 'object' || parsed === null) return null;
+			const { x, y } = parsed as Partial<FloatPosition>;
+			if (
+				typeof x !== 'number' ||
+				typeof y !== 'number' ||
+				!Number.isFinite(x) ||
+				!Number.isFinite(y)
+			) {
+				return null;
+			}
+			return { x, y };
+		} catch {
+			return null;
+		}
+	}
+
+	function initialFloatPosition(): FloatPosition {
+		const stored = readFloatPosition();
+		if (stored) return stored;
+		const gutter = railGutter();
+		return { x: gutter, y: gutter };
+	}
+
+	function writeFloatPosition(pos: FloatPosition): void {
+		try {
+			localStorage.setItem(
+				RAIL_FLOAT_POSITION_KEY,
+				JSON.stringify({ x: Math.round(pos.x), y: Math.round(pos.y) })
+			);
+		} catch {
+			// A blocked storage API should not block moving the floating rail.
+		}
+	}
+
+	function measureFloatingNaturalHeight(): number {
+		const rail = railEl;
+		if (!rail) return 0;
+		const main = rail.querySelector<HTMLElement>('.rail-main');
+		const head = rail.querySelector<HTMLElement>('.rail-head');
+		const inner = rail.querySelector<HTMLElement>('.rail-sections-inner');
+		const foot = rail.querySelector<HTMLElement>('.rail-foot');
+		if (!main || !head || !inner || !foot) return 0;
+		const mainStyle = getComputedStyle(main);
+		const padding =
+			(Number.parseFloat(mainStyle.paddingTop) || 0) +
+			(Number.parseFloat(mainStyle.paddingBottom) || 0);
+		const natural = head.offsetHeight + inner.scrollHeight + padding + foot.offsetHeight + 2;
+		return Math.min(natural, maxFloatHeight());
+	}
+
+	/** Height the full regular layout wants, even while compact/dense is active. */
+	function measureRegularNaturalHeight(): number {
+		const rail = railEl;
+		if (!rail) return measureFloatingNaturalHeight();
+		const hadCompact = rail.classList.contains('is-compact');
+		const hadDense = rail.classList.contains('is-dense');
+		if (!hadCompact && !hadDense) return measureFloatingNaturalHeight();
+		rail.classList.remove('is-compact', 'is-dense');
+		const measured = measureFloatingNaturalHeight();
+		rail.classList.toggle('is-compact', hadCompact);
+		rail.classList.toggle('is-dense', hadDense);
+		return measured;
+	}
+
+	function refreshFloatHeight(): void {
+		if (!railFloating || floatHeightCustom) return;
+		const measured = measureFloatingNaturalHeight();
+		if (!measured) return;
+		if (floatHeight === null || Math.abs(measured - floatHeight) > 0.5) {
+			floatHeight = measured;
+		}
+	}
+
+	function railTargetSize(expanded: boolean): { width: number; height: number } {
+		if (!expanded) return { width: RAIL_BUBBLE_SIZE, height: RAIL_BUBBLE_SIZE };
+		if (!browser) return { width: floatWidth, height: 600 };
+		const maxHeight = maxFloatHeight();
+		const measured = floatHeight ?? measureFloatingNaturalHeight();
+		return { width: floatWidth, height: Math.min(measured || maxHeight, maxHeight) };
+	}
+
+	function clampFloatPosition(x: number, y: number, width: number, height: number): FloatPosition {
+		const pad = RAIL_FLOAT_EDGE_PAD;
+		const maxX = Math.max(pad, window.innerWidth - width - pad);
+		const maxY = Math.max(pad, window.innerHeight - height - pad);
+		return {
+			x: Math.min(maxX, Math.max(pad, x)),
+			y: Math.min(maxY, Math.max(pad, y))
+		};
+	}
+
+	function clampFloatNow(persist = true): void {
+		if (!railFloating) return;
+		const size = railTargetSize(!railCollapsed);
+		const next = clampFloatPosition(floatPos.x, floatPos.y, size.width, size.height);
+		if (next.x === floatPos.x && next.y === floatPos.y) return;
+		floatPos = next;
+		if (persist) writeFloatPosition(next);
+	}
+
+	function stopFloatSpring(): void {
+		if (floatSpringFrame === null) return;
+		cancelAnimationFrame(floatSpringFrame);
+		floatSpringFrame = null;
+	}
+
+	function clearSuppressBubble(): void {
+		if (suppressBubbleTimer === null) return;
+		clearTimeout(suppressBubbleTimer);
+		suppressBubbleTimer = null;
+	}
+
+	function setDragTransform(x: number, y: number): void {
+		const rail = railEl;
+		if (!rail) return;
+		const dx = x - rail.offsetLeft;
+		const dy = y - rail.offsetTop;
+		rail.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+		notifyRailGeometry();
+	}
+
+	function floatViewportBounds(width: number, height: number) {
+		const pad = RAIL_FLOAT_EDGE_PAD;
+		return {
+			minX: pad,
+			maxX: Math.max(pad, window.innerWidth - width - pad),
+			minY: pad,
+			maxY: Math.max(pad, window.innerHeight - height - pad)
+		};
+	}
+
+	function rubberBand(overshoot: number, size: number): number {
+		const constant = 0.55;
+		// Keep edge give proportional to the panel itself: a few pixels for the
+		// tiny bubble, a comfortable pull for the full card, never off-screen.
+		const dimension = Math.min(120, Math.max(14, size * 0.25));
+		return (overshoot * dimension * constant) / (dimension + constant * Math.abs(overshoot));
+	}
+
+	function softenAxis(value: number, min: number, max: number, size: number): number {
+		if (value < min) return min - rubberBand(min - value, size);
+		if (value > max) return max + rubberBand(value - max, size);
+		return value;
+	}
+
+	function settleActiveFloatMotion(disarmPreview = true): void {
+		const active = floatDrag !== null || floatSpringFrame !== null;
+		if (floatDrag) detachFloatDrag(floatDrag, !disarmPreview);
+		stopFloatSpring();
+		if (disarmPreview) setDockArmed(false);
+		if (floatResize) {
+			const resizing = floatResize;
+			detachFloatResize(resizing);
+			railEl?.classList.remove('is-resizing', 'is-resizing-y');
+			const horizontal = resizing.edge === 'left' || resizing.edge === 'right';
+			if (horizontal) {
+				writeFloatWidth(floatWidth);
+				if (floatPos.x !== resizing.startX || floatPos.y !== resizing.startY) {
+					writeFloatPosition(floatPos);
+				}
+			} else if (resizing.moved && floatHeight !== null) {
+				floatHeightCustom = true;
+				writeFloatHeight(floatHeight);
+				if (floatPos.x !== resizing.startX || floatPos.y !== resizing.startY) {
+					writeFloatPosition(floatPos);
+				}
+			} else {
+				floatHeightCustom = resizing.startCustom;
+				floatHeight = resizing.startSize;
+				floatPos = { x: resizing.startX, y: resizing.startY };
+			}
+		}
+		if (!active) return;
+		railEl?.classList.remove('is-dragging');
+		const size = railTargetSize(!railCollapsed);
+		const target = clampFloatPosition(floatVisualX, floatVisualY, size.width, size.height);
+		floatVisualX = target.x;
+		floatVisualY = target.y;
+		floatPos = { x: Math.round(target.x), y: Math.round(target.y) };
+		writeFloatPosition(floatPos);
+	}
+
+	function setDockArmed(next: boolean): void {
+		if (dockArmed === next) return;
+		dockArmed = next;
+		document.documentElement.classList.toggle('rail-dock-armed', next);
+	}
+
+	function dockFloatingToEdge(): void {
+		const rail = railEl;
+		if (!rail) return;
+		rail.classList.remove('is-dragging');
+		applyFloating(false);
+	}
+
+	function sanitizeCloneTree(root: HTMLElement): void {
+		for (const el of [root, ...root.querySelectorAll<HTMLElement>('*')]) {
+			el.removeAttribute('id');
+			el.removeAttribute('style');
+			el.removeAttribute('inert');
+			el.removeAttribute('tabindex');
+			for (const attr of Array.from(el.attributes)) {
+				if (attr.name.startsWith('aria-') || attr.name.startsWith('on')) {
+					el.removeAttribute(attr.name);
+				}
+			}
+		}
+	}
+
+	function captureDockMorph(): DockMorphStart | null {
+		const rail = railEl;
+		if (!rail) return null;
+		const styles = getComputedStyle(rail);
+		return {
+			left: styles.left,
+			top: styles.top,
+			width: styles.width,
+			height: styles.height,
+			transform: styles.transform,
+			borderRadius: styles.borderRadius,
+			borderTopWidth: styles.borderTopWidth,
+			borderRightColor: styles.borderRightColor,
+			borderBottomWidth: styles.borderBottomWidth,
+			borderLeftWidth: styles.borderLeftWidth,
+			boxShadow: styles.boxShadow,
+			compact: rail.classList.contains('is-compact'),
+			dense: rail.classList.contains('is-dense')
+		};
+	}
+
+	function finishDockTransition(): void {
+		dockTransitionToken++;
+		dockTransitionCleanup?.();
+		dockTransitionCleanup = null;
+		dockMorphDensity = null;
+		railEl?.classList.remove('is-docking');
+	}
+
+	function startDockPromote(rail: HTMLElement, token: number): void {
+		if (token !== dockTransitionToken) return;
+		const animations: Animation[] = [];
+		for (const child of rail.querySelectorAll<HTMLElement>('.rail-main, .rail-foot')) {
+			animations.push(
+				child.animate(
+					[
+						{ opacity: 0.55, filter: 'saturate(0.6) brightness(0.92)' },
+						{ opacity: 1, filter: 'none' }
+					],
+					{ duration: DOCK_SETTLE_MS, easing: DOCK_SETTLE_EASE }
+				)
+			);
+		}
+
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const finish = () => {
+			if (token !== dockTransitionToken) return;
+			finishDockTransition();
+		};
+		dockTransitionCleanup = () => {
+			if (timer !== null) clearTimeout(timer);
+			for (const animation of animations) animation.cancel();
+		};
+		timer = setTimeout(finish, DOCK_PROMOTE_CLEANUP_MS);
+		if (animations.length) {
+			Promise.all(animations.map((animation) => animation.finished)).then(finish, () => {});
+		} else {
+			finish();
+		}
+	}
+
+	function startDockMorph(rail: HTMLElement, start: DockMorphStart, token: number): void {
+		if (token !== dockTransitionToken) return;
+		dockMorphDensity = { compact: start.compact, dense: start.dense };
+		const targetWidth = railCollapsed ? 64 : railExpandedWidth();
+		const targetHeight = window.innerHeight;
+		const morph = rail.animate(
+			[
+				{
+					left: start.left,
+					top: start.top,
+					width: start.width,
+					height: start.height,
+					transform: start.transform,
+					borderRadius: start.borderRadius,
+					borderTopWidth: start.borderTopWidth,
+					borderRightColor: start.borderRightColor,
+					borderBottomWidth: start.borderBottomWidth,
+					borderLeftWidth: start.borderLeftWidth,
+					boxShadow: start.boxShadow
+				},
+				{
+					left: '0px',
+					top: '0px',
+					width: `${targetWidth}px`,
+					height: `${targetHeight}px`,
+					transform: 'translate3d(0px, 0px, 0px)',
+					borderRadius: '0px',
+					borderTopWidth: '0px',
+					borderRightColor: 'rgba(255, 253, 250, 0.09)',
+					borderBottomWidth: '0px',
+					borderLeftWidth: '0px',
+					boxShadow: 'none'
+				}
+			],
+			{ duration: DOCK_MORPH_MS, easing: DOCK_MORPH_EASE, fill: 'forwards' }
+		);
+
+		let frame: number | null = null;
+		const trackDensity = () => {
+			frame = null;
+			if (token !== dockTransitionToken) return;
+			const height = rail.getBoundingClientRect().height;
+			const compact = !railCollapsed && height < RAIL_FLOAT_COMPACT_BELOW;
+			const dense = !railCollapsed && height < RAIL_FLOAT_DENSE_BELOW;
+			if (
+				!dockMorphDensity ||
+				dockMorphDensity.compact !== compact ||
+				dockMorphDensity.dense !== dense
+			) {
+				dockMorphDensity = { compact, dense };
+			}
+			if (height < targetHeight - 0.5 && morph.playState === 'running') {
+				frame = requestAnimationFrame(trackDensity);
+			}
+		};
+		frame = requestAnimationFrame(trackDensity);
+
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const finish = () => {
+			if (token !== dockTransitionToken) return;
+			finishDockTransition();
+		};
+		dockTransitionCleanup = () => {
+			if (timer !== null) clearTimeout(timer);
+			if (frame !== null) cancelAnimationFrame(frame);
+			frame = null;
+			morph.cancel();
+		};
+		timer = setTimeout(finish, DOCK_MORPH_CLEANUP_MS);
+		morph.finished.then(finish, () => {});
+	}
+
+	function prepareDockPreview(): void {
+		const preview = dockPreviewEl;
+		if (!preview) return;
+		const rail = railEl;
+		const ghost = document.createElement('div');
+		ghost.className = 'rail-dock-ghost';
+		if (rail && !railCollapsed) {
+			for (const selector of ['.rail-main', '.rail-foot']) {
+				const source = rail.querySelector<HTMLElement>(selector);
+				if (!source) continue;
+				const clone = source.cloneNode(true) as HTMLElement;
+				sanitizeCloneTree(clone);
+				for (const control of clone.querySelectorAll(
+					'.rail-grip, .rail-resize, .rail-resize-y, .rail-bubble'
+				)) {
+					control.remove();
+				}
+				ghost.appendChild(clone);
+			}
+		}
+		if (!ghost.childElementCount) {
+			const strip = document.createElement('div');
+			strip.className = 'rail-dock-ghost-strip';
+			const img = document.createElement('img');
+			img.src = mark;
+			img.alt = '';
+			img.width = 22;
+			img.height = 22;
+			img.draggable = false;
+			strip.appendChild(img);
+			ghost.appendChild(strip);
+		}
+		preview.replaceChildren(ghost);
+	}
+
+	function pushFloatSample(x: number, y: number, t: number): void {
+		if (!floatDrag) return;
+		floatDrag.samples.push({ x, y, t });
+		const cutoff = t - 100;
+		while (floatDrag.samples.length > 1 && floatDrag.samples[0].t < cutoff) {
+			floatDrag.samples.shift();
+		}
+	}
+
+	function floatReleaseVelocity(samples: FloatDrag['samples']): { vx: number; vy: number } {
+		if (samples.length < 2) return { vx: 0, vy: 0 };
+		const first = samples[0];
+		const last = samples[samples.length - 1];
+		const elapsed = Math.max(1, last.t - first.t);
+		return {
+			vx: ((last.x - first.x) / elapsed) * 1000,
+			vy: ((last.y - first.y) / elapsed) * 1000
+		};
+	}
+
+	function beginFloatDrag(event: PointerEvent, mode: FloatDrag['mode']): void {
+		if (!railFloating || isMobile) return;
+		if (!event.isPrimary) return;
+		if (event.pointerType === 'mouse' && event.button !== 0) return;
+		if (floatDrag || floatResize) return;
+
+		const rail = railEl;
+		if (!rail) return;
+		closeMenu(false);
+		if (mode !== 'bubble') event.preventDefault();
+		prepareDockPreview();
+		setDockArmed(false);
+		const wasAnimating = floatSpringFrame !== null;
+		stopFloatSpring();
+		const rect = rail.getBoundingClientRect();
+		floatVisualX = rect.left;
+		floatVisualY = rect.top;
+		rail.classList.add('is-dragging');
+		setDragTransform(floatVisualX, floatVisualY);
+
+		const handle = event.currentTarget instanceof HTMLElement ? event.currentTarget : rail;
+		floatDrag = {
+			pointerId: event.pointerId,
+			mode,
+			handle,
+			startClientX: event.clientX,
+			startClientY: event.clientY,
+			originX: rect.left,
+			originY: rect.top,
+			width: rect.width,
+			height: rect.height,
+			moved: false,
+			wasAnimating,
+			samples: [{ x: event.clientX, y: event.clientY, t: event.timeStamp }]
+		};
+		try {
+			handle.setPointerCapture(event.pointerId);
+		} catch {
+			// The pointer may already be gone.
+		}
+		window.addEventListener('pointermove', handleFloatPointerMove);
+		window.addEventListener('pointerup', handleFloatPointerUp);
+		window.addEventListener('pointercancel', handleFloatPointerCancel);
+	}
+
+	function handleFloatPointerMove(event: PointerEvent): void {
+		const drag = floatDrag;
+		if (!drag || event.pointerId !== drag.pointerId) return;
+		if (!event.isPrimary) {
+			finishFloatDrag(false);
+			return;
+		}
+		const dx = event.clientX - drag.startClientX;
+		const dy = event.clientY - drag.startClientY;
+		if (!drag.moved && Math.hypot(dx, dy) > 3) {
+			drag.moved = true;
+			if (drag.mode === 'bubble') {
+				suppressBubbleClick = true;
+				clearSuppressBubble();
+				suppressBubbleTimer = setTimeout(() => {
+					suppressBubbleClick = false;
+					suppressBubbleTimer = null;
+				}, 320);
+			}
+		}
+		const rawX = drag.originX + dx;
+		const rawY = drag.originY + dy;
+		const pushingIntoEdge = drag.originX > RAIL_DOCK_TRIGGER || dx <= -8;
+		setDockArmed(drag.moved && rawX <= RAIL_DOCK_TRIGGER && pushingIntoEdge);
+		const bounds = floatViewportBounds(drag.width, drag.height);
+		const x = softenAxis(rawX, bounds.minX, bounds.maxX, drag.width);
+		const y = softenAxis(rawY, bounds.minY, bounds.maxY, drag.height);
+		floatVisualX = x;
+		floatVisualY = y;
+		setDragTransform(x, y);
+		pushFloatSample(event.clientX, event.clientY, event.timeStamp);
+		event.preventDefault();
+	}
+
+	function handleFloatPointerUp(event: PointerEvent): void {
+		const drag = floatDrag;
+		if (!drag || event.pointerId !== drag.pointerId) return;
+		pushFloatSample(event.clientX, event.clientY, event.timeStamp);
+		finishFloatDrag(true);
+	}
+
+	function handleFloatPointerCancel(event: PointerEvent): void {
+		const drag = floatDrag;
+		if (!drag || event.pointerId !== drag.pointerId) return;
+		finishFloatDrag(false);
+	}
+
+	function detachFloatDrag(drag: FloatDrag, keepArmed = false): void {
+		if (floatDrag === drag) floatDrag = null;
+		if (!keepArmed) setDockArmed(false);
+		window.removeEventListener('pointermove', handleFloatPointerMove);
+		window.removeEventListener('pointerup', handleFloatPointerUp);
+		window.removeEventListener('pointercancel', handleFloatPointerCancel);
+		const handle = drag.handle;
+		try {
+			if (handle.hasPointerCapture(drag.pointerId)) handle.releasePointerCapture(drag.pointerId);
+		} catch {
+			// The capture may already have been released.
+		}
+	}
+
+	function applyVisualAndCommit(x: number, y: number): void {
+		const rail = railEl;
+		const next = { x: Math.round(x), y: Math.round(y) };
+		floatVisualX = next.x;
+		floatVisualY = next.y;
+		if (rail) {
+			setDragTransform(next.x, next.y);
+			rail.classList.remove('is-dragging');
+		}
+		floatPos = next;
+		writeFloatPosition(next);
+	}
+
+	function capVelocity(value: number): number {
+		if (!Number.isFinite(value)) return 0;
+		return Math.max(-4000, Math.min(4000, value));
+	}
+
+	function projectedDistance(velocity: number): number {
+		return (velocity / 1000) * (FLOATING_DECELERATION / (1 - FLOATING_DECELERATION));
+	}
+
+	function startFloatSpring(
+		target: FloatPosition,
+		velocity: { vx: number; vy: number },
+		width: number,
+		height: number,
+		rail: HTMLElement
+	): void {
+		stopFloatSpring();
+		rail.classList.add('is-dragging');
+		const bounds = floatViewportBounds(width, height);
+		const y0x = floatVisualX - target.x;
+		const y0y = floatVisualY - target.y;
+		const vx = capVelocity(velocity.vx);
+		const vy = capVelocity(velocity.vy);
+		const omega = (2 * Math.PI) / FLOATING_SPRING_RESPONSE;
+		const start = performance.now();
+		const step = (now: number): void => {
+			const t = Math.max(0, (now - start) / 1000);
+			const decay = Math.exp(-omega * t);
+			const offsetX = (y0x + (vx + omega * y0x) * t) * decay;
+			const offsetY = (y0y + (vy + omega * y0y) * t) * decay;
+			const velocityX = (vx - omega * (vx + omega * y0x) * t) * decay;
+			const velocityY = (vy - omega * (vy + omega * y0y) * t) * decay;
+			const settled =
+				t > 0.04 &&
+				Math.abs(offsetX) < 0.4 &&
+				Math.abs(offsetY) < 0.4 &&
+				Math.abs(velocityX) < 4 &&
+				Math.abs(velocityY) < 4;
+			if (!settled && t < 1.2) {
+				const x = softenAxis(target.x + offsetX, bounds.minX, bounds.maxX, width);
+				const y = softenAxis(target.y + offsetY, bounds.minY, bounds.maxY, height);
+				floatVisualX = x;
+				floatVisualY = y;
+				setDragTransform(x, y);
+				floatSpringFrame = requestAnimationFrame(step);
+				return;
+			}
+			floatSpringFrame = null;
+			applyVisualAndCommit(target.x, target.y);
+		};
+		floatSpringFrame = requestAnimationFrame(step);
+	}
+
+	function finishFloatDrag(commitVelocity: boolean): void {
+		const drag = floatDrag;
+		if (!drag) return;
+		const dockHere = commitVelocity && dockArmed && railFloating;
+		const samples = drag.samples;
+		detachFloatDrag(drag, dockHere);
+		const rail = railEl;
+		if (!rail) return;
+		if (dockHere) {
+			dockFloatingToEdge();
+			return;
+		}
+		if (!drag.moved && !drag.wasAnimating) {
+			rail.classList.remove('is-dragging');
+			setDragTransform(floatPos.x, floatPos.y);
+			return;
+		}
+		if (!drag.moved && drag.wasAnimating) {
+			const target = clampFloatPosition(floatVisualX, floatVisualY, drag.width, drag.height);
+			startFloatSpring(target, { vx: 0, vy: 0 }, drag.width, drag.height, rail);
+			return;
+		}
+		const velocity = commitVelocity ? floatReleaseVelocity(samples) : { vx: 0, vy: 0 };
+		const vx = capVelocity(velocity.vx);
+		const vy = capVelocity(velocity.vy);
+		const reduced = motion.current;
+		const target = reduced
+			? clampFloatPosition(floatVisualX, floatVisualY, drag.width, drag.height)
+			: clampFloatPosition(
+					floatVisualX + projectedDistance(vx),
+					floatVisualY + projectedDistance(vy),
+					drag.width,
+					drag.height
+				);
+		if (reduced) {
+			applyVisualAndCommit(target.x, target.y);
+			return;
+		}
+		startFloatSpring(target, { vx, vy }, drag.width, drag.height, rail);
+	}
+
+	function handleBubbleClick(event: MouseEvent): void {
+		if (suppressBubbleClick) {
+			event.preventDefault();
+			suppressBubbleClick = false;
+			clearSuppressBubble();
+			return;
+		}
+		if (!railFloating || !railCollapsed) return;
+		toggleCollapsed();
+	}
+
+	function nudgeFloat(dx: number, dy: number): void {
+		if (!railFloating) return;
+		settleActiveFloatMotion();
+		const size = railTargetSize(!railCollapsed);
+		const next = clampFloatPosition(floatPos.x + dx, floatPos.y + dy, size.width, size.height);
+		if (next.x === floatPos.x && next.y === floatPos.y) return;
+		floatPos = next;
+		writeFloatPosition(next);
+	}
+
+	function handleGripKeydown(event: KeyboardEvent): void {
+		const step = event.shiftKey ? 48 : 16;
+		let dx = 0;
+		let dy = 0;
+		if (event.key === 'ArrowLeft') dx = -step;
+		else if (event.key === 'ArrowRight') dx = step;
+		else if (event.key === 'ArrowUp') dy = -step;
+		else if (event.key === 'ArrowDown') dy = step;
+		else return;
+		event.preventDefault();
+		nudgeFloat(dx, dy);
+	}
+
+	function applyFloatWidthFromEdge(edge: 'left' | 'right', rawWidth: number, persist = true): void {
+		if (edge === 'right') {
+			applyFloatWidth(rawWidth, persist);
+			return;
+		}
+		const rightEdge = floatPos.x + floatWidth;
+		const maxWidth = Math.max(
+			RAIL_FLOAT_MIN_WIDTH,
+			Math.min(RAIL_FLOAT_MAX_WIDTH, rightEdge - RAIL_FLOAT_EDGE_PAD)
+		);
+		const width = Math.min(maxWidth, Math.max(RAIL_FLOAT_MIN_WIDTH, Math.round(rawWidth)));
+		const nextX = rightEdge - width;
+		const changed = width !== floatWidth || nextX !== floatPos.x;
+		if (width !== floatWidth) floatWidth = width;
+		if (nextX !== floatPos.x) floatPos = { ...floatPos, x: nextX };
+		if (changed) {
+			refreshFloatHeight();
+			syncFloatChromeInset();
+		}
+		if (persist) {
+			writeFloatWidth(width);
+			if (changed) writeFloatPosition(floatPos);
+		}
+	}
+
+	function applyFloatHeightFromEdge(
+		edge: 'top' | 'bottom',
+		rawHeight: number,
+		persist = true
+	): void {
+		if (edge === 'bottom') {
+			applyFloatHeight(rawHeight, persist);
+			return;
+		}
+		const current = floatHeight ?? measureFloatingNaturalHeight();
+		const bottomEdge = floatPos.y + current;
+		const maxHeight = Math.max(
+			RAIL_FLOAT_MIN_HEIGHT,
+			Math.min(maxFloatHeight(), bottomEdge - RAIL_FLOAT_EDGE_PAD)
+		);
+		const height = Math.min(maxHeight, Math.max(RAIL_FLOAT_MIN_HEIGHT, Math.round(rawHeight)));
+		const nextY = bottomEdge - height;
+		const changed = height !== floatHeight || nextY !== floatPos.y;
+		if (height !== floatHeight) floatHeight = height;
+		if (nextY !== floatPos.y) floatPos = { ...floatPos, y: nextY };
+		if (persist) {
+			floatHeightCustom = true;
+			writeFloatHeight(height);
+			if (changed) writeFloatPosition(floatPos);
+		}
+	}
+
+	function beginFloatResize(event: PointerEvent, edge: ResizeEdge): void {
+		if (!railFloating || railCollapsed || isMobile) return;
+		if (!event.isPrimary) return;
+		if (event.pointerType === 'mouse' && event.button !== 0) return;
+		if (floatDrag || floatResize) return;
+		const rail = railEl;
+		if (!rail) return;
+		settleActiveFloatMotion();
+		closeMenu(false);
+		const horizontal = edge === 'left' || edge === 'right';
+		const handle = event.currentTarget instanceof HTMLElement ? event.currentTarget : rail;
+		let startSize: number;
+		if (horizontal) {
+			startSize = floatWidth;
+		} else {
+			startSize = floatHeight ?? measureFloatingNaturalHeight();
+			if (floatHeight === null) floatHeight = startSize;
+		}
+		floatResize = {
+			pointerId: event.pointerId,
+			handle,
+			edge,
+			startClient: horizontal ? event.clientX : event.clientY,
+			startSize,
+			startX: floatPos.x,
+			startY: floatPos.y,
+			startCustom: floatHeightCustom,
+			moved: false,
+			pendingClient: null
+		};
+		rail.classList.add(horizontal ? 'is-resizing' : 'is-resizing-y');
+		try {
+			handle.setPointerCapture(event.pointerId);
+		} catch {
+			// The pointer may already be gone.
+		}
+		window.addEventListener('pointermove', handleFloatResizeMove);
+		window.addEventListener('pointerup', handleFloatResizeUp);
+		window.addEventListener('pointercancel', handleFloatResizeCancel);
+	}
+
+	function cancelResizeFrame(): void {
+		if (resizeFrame === null) return;
+		cancelAnimationFrame(resizeFrame);
+		resizeFrame = null;
+	}
+
+	function applyFloatResizePointer(): void {
+		const resize = floatResize;
+		if (!resize || resize.pendingClient === null) return;
+		const pending = resize.pendingClient;
+		resize.pendingClient = null;
+		const delta = pending - resize.startClient;
+		resize.moved = true;
+		if (resize.edge === 'right') {
+			const next = Math.min(
+				maxFloatWidthAt(resize.startX),
+				Math.max(RAIL_FLOAT_MIN_WIDTH, Math.round(resize.startSize + delta))
+			);
+			if (next !== floatWidth) floatWidth = next;
+		} else if (resize.edge === 'left') {
+			const rightEdge = resize.startX + resize.startSize;
+			const maxWidth = Math.max(
+				RAIL_FLOAT_MIN_WIDTH,
+				Math.min(RAIL_FLOAT_MAX_WIDTH, rightEdge - RAIL_FLOAT_EDGE_PAD)
+			);
+			const next = Math.min(
+				maxWidth,
+				Math.max(RAIL_FLOAT_MIN_WIDTH, Math.round(resize.startSize - delta))
+			);
+			if (next !== floatWidth) floatWidth = next;
+			const nextX = rightEdge - next;
+			if (floatPos.x !== nextX) floatPos = { ...floatPos, x: nextX };
+		} else if (resize.edge === 'bottom') {
+			floatHeightCustom = true;
+			const next = Math.min(
+				maxFloatHeightAt(resize.startY),
+				Math.max(RAIL_FLOAT_MIN_HEIGHT, Math.round(resize.startSize + delta))
+			);
+			if (next !== floatHeight) floatHeight = next;
+			if (floatPos.y !== resize.startY) floatPos = { ...floatPos, y: resize.startY };
+		} else {
+			floatHeightCustom = true;
+			const bottomEdge = resize.startY + resize.startSize;
+			const maxHeight = Math.max(
+				RAIL_FLOAT_MIN_HEIGHT,
+				Math.min(maxFloatHeight(), bottomEdge - RAIL_FLOAT_EDGE_PAD)
+			);
+			const next = Math.min(
+				maxHeight,
+				Math.max(RAIL_FLOAT_MIN_HEIGHT, Math.round(resize.startSize - delta))
+			);
+			if (next !== floatHeight) floatHeight = next;
+			const nextY = bottomEdge - next;
+			if (floatPos.y !== nextY) floatPos = { ...floatPos, y: nextY };
+		}
+	}
+
+	function handleFloatResizeMove(event: PointerEvent): void {
+		const resize = floatResize;
+		if (!resize || event.pointerId !== resize.pointerId) return;
+		if (!event.isPrimary) {
+			finishFloatResize(false);
+			return;
+		}
+		const horizontal = resize.edge === 'left' || resize.edge === 'right';
+		resize.pendingClient = horizontal ? event.clientX : event.clientY;
+		if (resizeFrame === null) {
+			resizeFrame = requestAnimationFrame(() => {
+				resizeFrame = null;
+				applyFloatResizePointer();
+			});
+		}
+		event.preventDefault();
+	}
+
+	function handleFloatResizeUp(event: PointerEvent): void {
+		const resize = floatResize;
+		if (!resize || event.pointerId !== resize.pointerId) return;
+		cancelResizeFrame();
+		const hadMoved = resize.moved || resize.pendingClient !== null;
+		if (hadMoved) {
+			const horizontal = resize.edge === 'left' || resize.edge === 'right';
+			resize.pendingClient = horizontal ? event.clientX : event.clientY;
+			applyFloatResizePointer();
+		}
+		finishFloatResize(true);
+	}
+
+	function handleFloatResizeCancel(event: PointerEvent): void {
+		const resize = floatResize;
+		if (!resize || event.pointerId !== resize.pointerId) return;
+		cancelResizeFrame();
+		finishFloatResize(false);
+	}
+
+	function detachFloatResize(resize: FloatResize): void {
+		if (floatResize === resize) floatResize = null;
+		cancelResizeFrame();
+		window.removeEventListener('pointermove', handleFloatResizeMove);
+		window.removeEventListener('pointerup', handleFloatResizeUp);
+		window.removeEventListener('pointercancel', handleFloatResizeCancel);
+		const handle = resize.handle;
+		try {
+			if (handle.hasPointerCapture(resize.pointerId))
+				handle.releasePointerCapture(resize.pointerId);
+		} catch {
+			// The capture may already have been released.
+		}
+	}
+
+	function finishFloatResize(commit: boolean): void {
+		const resize = floatResize;
+		if (!resize) return;
+		detachFloatResize(resize);
+		railEl?.classList.remove('is-resizing', 'is-resizing-y');
+		const horizontal = resize.edge === 'left' || resize.edge === 'right';
+		if (!commit) {
+			if (horizontal) {
+				floatWidth = resize.startSize;
+			} else {
+				floatHeight = resize.startSize;
+				floatHeightCustom = resize.startCustom;
+			}
+			floatPos = { x: resize.startX, y: resize.startY };
+			return;
+		}
+		if (horizontal) {
+			writeFloatWidth(floatWidth);
+			if (resize.edge === 'left') {
+				const rightEdge = resize.startX + resize.startSize;
+				floatPos = { ...floatPos, x: rightEdge - floatWidth, y: resize.startY };
+			} else {
+				floatPos = { ...floatPos, x: resize.startX };
+			}
+			if (floatPos.x !== resize.startX || floatPos.y !== resize.startY) {
+				writeFloatPosition(floatPos);
+			}
+			refreshFloatHeight();
+			clampFloatNow(true);
+			syncFloatChromeInset();
+			return;
+		}
+		if (!resize.moved && !resize.startCustom) {
+			floatHeightCustom = false;
+			return;
+		}
+		floatHeightCustom = true;
+		const height = Math.max(RAIL_FLOAT_MIN_HEIGHT, floatHeight ?? resize.startSize);
+		if (resize.edge === 'bottom') {
+			const finalHeight = Math.min(maxFloatHeightAt(resize.startY), height);
+			floatHeight = finalHeight;
+			floatPos = { ...floatPos, y: resize.startY };
+		} else {
+			const bottomEdge = resize.startY + resize.startSize;
+			const maxHeight = Math.max(
+				RAIL_FLOAT_MIN_HEIGHT,
+				Math.min(maxFloatHeight(), bottomEdge - RAIL_FLOAT_EDGE_PAD)
+			);
+			const finalHeight = Math.min(maxHeight, height);
+			floatHeight = finalHeight;
+			floatPos = { ...floatPos, y: bottomEdge - finalHeight };
+		}
+		writeFloatHeight(floatHeight);
+		if (floatPos.x !== resize.startX || floatPos.y !== resize.startY) {
+			writeFloatPosition(floatPos);
+		}
+		clampFloatNow(true);
+		syncFloatChromeInset();
+	}
+
+	function handleFloatResizeKeydown(event: KeyboardEvent, edge: ResizeEdge): void {
+		if (!railFloating || railCollapsed) return;
+		const step = event.shiftKey ? 48 : 16;
+		const horizontal = edge === 'left' || edge === 'right';
+		if (horizontal) {
+			const growKey = edge === 'right' ? 'ArrowRight' : 'ArrowLeft';
+			const shrinkKey = edge === 'right' ? 'ArrowLeft' : 'ArrowRight';
+			const next =
+				event.key === growKey
+					? floatWidth + step
+					: event.key === shrinkKey
+						? floatWidth - step
+						: event.key === 'Home'
+							? RAIL_FLOAT_MIN_WIDTH
+							: event.key === 'End'
+								? RAIL_FLOAT_MAX_WIDTH
+								: null;
+			if (next === null) return;
+			event.preventDefault();
+			applyFloatWidthFromEdge(edge, next);
+			return;
+		}
+		const current = floatHeight ?? measureFloatingNaturalHeight();
+		const growKey = edge === 'bottom' ? 'ArrowDown' : 'ArrowUp';
+		const shrinkKey = edge === 'bottom' ? 'ArrowUp' : 'ArrowDown';
+		const next =
+			event.key === growKey
+				? current + step
+				: event.key === shrinkKey
+					? current - step
+					: event.key === 'Home'
+						? RAIL_FLOAT_MIN_HEIGHT
+						: event.key === 'End'
+							? maxFloatHeight()
+							: null;
+		if (next === null) return;
+		event.preventDefault();
+		applyFloatHeightFromEdge(edge, next);
+	}
+
+	function resetFloatWidth(edge: 'left' | 'right' = 'right'): void {
+		if (!railFloating || railCollapsed) return;
+		applyFloatWidthFromEdge(edge, railExpandedWidth());
+	}
+
+	function resetFloatHeight(edge: 'top' | 'bottom' = 'bottom'): void {
+		if (!railFloating || railCollapsed) return;
+		if (edge === 'bottom') {
+			resetFloatHeightPreference(true);
+			return;
+		}
+		floatHeightCustom = false;
+		clearFloatHeightPreference();
+		const regular = measureRegularNaturalHeight();
+		if (!regular) return;
+		const current = floatHeight ?? regular;
+		const bottomEdge = floatPos.y + current;
+		const maxHeight = Math.max(
+			RAIL_FLOAT_MIN_HEIGHT,
+			Math.min(maxFloatHeight(), bottomEdge - RAIL_FLOAT_EDGE_PAD)
+		);
+		const next = Math.min(maxHeight, Math.max(RAIL_FLOAT_MIN_HEIGHT, Math.round(regular)));
+		const nextY = bottomEdge - next;
+		floatHeight = next;
+		if (nextY !== floatPos.y) {
+			floatPos = { ...floatPos, y: nextY };
+			writeFloatPosition(floatPos);
+		}
 	}
 
 	function focusPanelStart(): void {
@@ -486,6 +1937,14 @@
 		// the palette also has a plain `/` shortcut while the user isn't typing.
 		const alternate = command && event.altKey && isK && !event.getModifierState('AltGraph');
 		const primary = command && !event.altKey && isK;
+		const dockModifier = command && !event.altKey;
+		const isBackslash = event.key === '\\' || event.code === 'Backslash';
+
+		if (!event.defaultPrevented && !event.repeat && !isMobile && dockModifier && isBackslash) {
+			event.preventDefault();
+			toggleFloating();
+			return;
+		}
 
 		if (!event.defaultPrevented && !event.repeat && (primary || alternate)) {
 			event.preventDefault();
@@ -536,6 +1995,30 @@
 
 	function handleResize(): void {
 		if (menu !== null) positionMenu();
+		if (!railFloating) return;
+		if (!floatResize) {
+			const nextWidth = clampFloatWidth(floatWidth);
+			if (nextWidth !== floatWidth) {
+				floatWidth = nextWidth;
+				writeFloatWidth(nextWidth);
+			}
+			if (floatHeightCustom && floatHeight !== null) {
+				const nextHeight = clampFloatHeight(floatHeight);
+				if (nextHeight !== floatHeight) {
+					floatHeight = nextHeight;
+					writeFloatHeight(nextHeight);
+				}
+			}
+		}
+		refreshFloatHeight();
+		if (floatDrag || floatSpringFrame !== null || floatResize) return;
+		const size = railTargetSize(!railCollapsed);
+		const next = clampFloatPosition(floatPos.x, floatPos.y, size.width, size.height);
+		if (next.x !== floatPos.x || next.y !== floatPos.y) {
+			floatPos = next;
+			writeFloatPosition(next);
+		}
+		syncFloatChromeInset();
 	}
 
 	$effect(() => {
@@ -556,9 +2039,17 @@
 		if (!el || isMobile) return;
 
 		// The rail animates its width when collapsed; keep a popover that is
-		// opened mid-transition on the same 14px gutter.
-		const observer = new ResizeObserver(() => positionMenu());
+		// opened mid-transition on the same 14px gutter. Content changes also
+		// refresh the floating card's measured height.
+		const observer = new ResizeObserver(() => {
+			positionMenu();
+			refreshFloatHeight();
+		});
 		observer.observe(el);
+		const inner = el.querySelector<HTMLElement>('.rail-sections-inner');
+		const foot = el.querySelector<HTMLElement>('.rail-foot');
+		if (inner) observer.observe(inner);
+		if (foot) observer.observe(foot);
 		return () => observer.disconnect();
 	});
 
@@ -577,9 +2068,12 @@
 	class="rail"
 	class:is-panel-open={panelOpen}
 	class:has-menu={menu !== null}
+	class:is-compact={showCompact}
+	class:is-dense={showDense}
+	style={railStyle}
 	aria-label="Board controls"
 >
-	<div class="rail-main">
+	<div class="rail-main" inert={railFloating && railCollapsed}>
 		<div class="rail-head">
 			<a
 				class="rail-brand"
@@ -593,13 +2087,24 @@
 				<span class="brand-title">unblock</span>
 			</a>
 
+			<button
+				type="button"
+				class="rail-grip"
+				aria-label="Move floating sidebar"
+				title="Drag to move · arrow keys nudge"
+				onpointerdown={(event) => beginFloatDrag(event, 'grip')}
+				onkeydown={handleGripKeydown}
+			>
+				<Icon name="grip" size={16} />
+			</button>
+
 			<a
 				class="rail-repo"
 				href={`https://github.com/${owner}/${repo}`}
 				target="_blank"
 				rel="external noreferrer"
 				aria-label={`Open ${owner}/${repo} on GitHub`}
-				title={railHint ? `${owner}/${repo} on GitHub` : undefined}
+				title={railHint || floatCondensed ? `${owner}/${repo} on GitHub` : undefined}
 			>
 				<span class="rail-icon"><Icon name="github" size={15} /></span>
 				<span class="repo-name">{owner}/{repo}</span>
@@ -612,19 +2117,19 @@
 				<div class="rail-overview-wrap" inert={railCollapsed}>
 					<div class="rail-overview" role="region" aria-label="Board summary">
 						<dl class="overview-grid">
-							<div class="overview-stat">
+							<div class="overview-stat" title="Issues">
 								<dt>Issues</dt>
 								<dd>{counts?.issues ?? '—'}</dd>
 							</div>
-							<div class="overview-stat">
+							<div class="overview-stat" title="Dependencies">
 								<dt>Dependencies</dt>
 								<dd>{counts?.edges ?? '—'}</dd>
 							</div>
-							<div class="overview-stat">
+							<div class="overview-stat" title="Chains">
 								<dt>Chains</dt>
 								<dd>{counts?.chains ?? '—'}</dd>
 							</div>
-							<div class="overview-stat">
+							<div class="overview-stat" title="Independent">
 								<dt>Independent</dt>
 								<dd>{counts?.independent ?? '—'}</dd>
 							</div>
@@ -635,11 +2140,13 @@
 							class:is-warning={warnings.length > 0}
 							aria-haspopup="dialog"
 							aria-expanded={menu === 'stats'}
+							aria-label={notesValue}
+							title={floatCondensed ? notesValue : undefined}
 							onclick={(event) => toggleMenu('stats', event.currentTarget)}
 						>
 							<Icon name={warnings.length > 0 ? 'alert' : 'info'} size={12} />
-							{notesValue}
-							<Icon name="chevron-right" size={12} />
+							<span class="overview-notes-label">{notesValue}</span>
+							<Icon name="chevron-right" size={12} class="overview-notes-chevron" />
 						</button>
 					</div>
 				</div>
@@ -844,7 +2351,7 @@
 		</div>
 	</div>
 
-	<div class="rail-foot">
+	<div class="rail-foot" inert={railFloating && railCollapsed}>
 		<button
 			type="button"
 			class="rail-item rail-account"
@@ -852,7 +2359,7 @@
 			aria-haspopup="dialog"
 			aria-expanded={menu === 'account'}
 			aria-label={`GitHub account. ${accountValue}`}
-			title={railHint ? `GitHub account · ${accountValue}` : undefined}
+			title={railHint || floatCondensed ? `GitHub account · ${accountValue}` : undefined}
 			onclick={(event) => toggleMenu('account', event.currentTarget)}
 		>
 			{#if session.loading}
@@ -869,11 +2376,29 @@
 
 		<button
 			type="button"
+			class="rail-item rail-float-toggle"
+			aria-label={dockLabel}
+			aria-keyshortcuts={dockKeyShortcuts}
+			title={dockHint}
+			onclick={toggleFloating}
+		>
+			<span class="rail-icon">
+				<Icon name={railFloating ? 'dock' : 'float'} size={15} />
+			</span>
+			<span class="rail-label">{dockLabel}</span>
+		</button>
+
+		<button
+			type="button"
 			class="rail-item rail-collapse"
 			aria-controls="board-controls-panel"
 			aria-expanded={!railCollapsed}
 			aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-			title={railHint ? 'Expand sidebar' : undefined}
+			title={railHint || floatCondensed
+				? railCollapsed
+					? 'Expand sidebar'
+					: 'Collapse sidebar'
+				: undefined}
 			onclick={toggleCollapsed}
 		>
 			<span class="rail-icon">
@@ -899,7 +2424,85 @@
 			</span>
 		</button>
 	</div>
+
+	<button
+		type="button"
+		class="rail-bubble"
+		aria-label="Expand sidebar"
+		title="Expand sidebar · drag to move"
+		onpointerdown={(event) => beginFloatDrag(event, 'bubble')}
+		onclick={handleBubbleClick}
+	>
+		<span class="rail-bubble-mark" aria-hidden="true">
+			<img src={mark} alt="" width="22" height="22" draggable="false" />
+		</span>
+		{#if filtersActive}
+			<span class="rail-bubble-dot" aria-hidden="true"></span>
+		{/if}
+	</button>
+
+	<button
+		type="button"
+		class="rail-resize-left"
+		role="slider"
+		aria-orientation="horizontal"
+		aria-label="Resize floating sidebar from the left edge"
+		aria-valuemin={RAIL_FLOAT_MIN_WIDTH}
+		aria-valuemax={RAIL_FLOAT_MAX_WIDTH}
+		aria-valuenow={Math.round(floatWidth)}
+		title="Drag to resize · double-click to reset"
+		onpointerdown={(event) => beginFloatResize(event, 'left')}
+		ondblclick={() => resetFloatWidth('left')}
+		onkeydown={(event) => handleFloatResizeKeydown(event, 'left')}
+	></button>
+
+	<button
+		type="button"
+		class="rail-resize"
+		role="slider"
+		aria-orientation="horizontal"
+		aria-label="Resize floating sidebar from the right edge"
+		aria-valuemin={RAIL_FLOAT_MIN_WIDTH}
+		aria-valuemax={Math.round(maxFloatWidthAt(floatPos.x))}
+		aria-valuenow={Math.round(floatWidth)}
+		title="Drag to resize · double-click to reset"
+		onpointerdown={(event) => beginFloatResize(event, 'right')}
+		ondblclick={() => resetFloatWidth('right')}
+		onkeydown={(event) => handleFloatResizeKeydown(event, 'right')}
+	></button>
+
+	<button
+		type="button"
+		class="rail-resize-top"
+		role="slider"
+		aria-orientation="vertical"
+		aria-label="Resize floating sidebar from the top edge"
+		aria-valuemin={RAIL_FLOAT_MIN_HEIGHT}
+		aria-valuemax={Math.round(maxFloatHeight())}
+		aria-valuenow={Math.round(floatHeight ?? maxFloatHeight())}
+		title="Drag to resize · double-click to reset"
+		onpointerdown={(event) => beginFloatResize(event, 'top')}
+		ondblclick={() => resetFloatHeight('top')}
+		onkeydown={(event) => handleFloatResizeKeydown(event, 'top')}
+	></button>
+
+	<button
+		type="button"
+		class="rail-resize-y"
+		role="slider"
+		aria-orientation="vertical"
+		aria-label="Resize floating sidebar from the bottom edge"
+		aria-valuemin={RAIL_FLOAT_MIN_HEIGHT}
+		aria-valuemax={Math.round(maxFloatHeightAt(floatPos.y))}
+		aria-valuenow={Math.round(floatHeight ?? maxFloatHeight())}
+		title="Drag to resize · double-click to reset"
+		onpointerdown={(event) => beginFloatResize(event, 'bottom')}
+		ondblclick={() => resetFloatHeight('bottom')}
+		onkeydown={(event) => handleFloatResizeKeydown(event, 'bottom')}
+	></button>
 </nav>
+
+<div class="rail-dock-preview" aria-hidden="true" inert bind:this={dockPreviewEl}></div>
 
 {#if isMobile && panelOpen}
 	<button
@@ -1170,8 +2773,8 @@
 		--rail-out: cubic-bezier(0.23, 1, 0.32, 1);
 		position: fixed;
 		top: 0;
-		bottom: 0;
 		left: 0;
+		height: 100dvh;
 		z-index: 50;
 		display: flex;
 		flex-direction: column;
@@ -1181,7 +2784,52 @@
 		color: var(--color-ink);
 		/* Collapsing leaves faster than it arrives: the board should feel
 		   immediate when it reclaims the column. */
-		transition: width 220ms var(--rail-ease);
+		transition:
+			width 220ms var(--rail-ease),
+			height 220ms var(--rail-ease),
+			top 220ms var(--rail-ease),
+			left 220ms var(--rail-ease),
+			transform 220ms var(--rail-ease),
+			border-radius 220ms var(--rail-ease),
+			border-color 220ms var(--rail-ease),
+			box-shadow 220ms var(--rail-ease);
+	}
+
+	:global(.rail.is-docking) {
+		overflow: hidden;
+		transition: none !important;
+		user-select: none;
+	}
+
+	:global(.rail.is-dragging) {
+		transition: none !important;
+		user-select: none;
+		will-change: transform;
+	}
+
+	:global(.rail.is-dragging),
+	:global(.rail.is-dragging *) {
+		cursor: grabbing !important;
+	}
+
+	:global(.rail.is-resizing) {
+		transition: none !important;
+		user-select: none;
+	}
+
+	:global(.rail.is-resizing),
+	:global(.rail.is-resizing *) {
+		cursor: col-resize !important;
+	}
+
+	:global(.rail.is-resizing-y) {
+		transition: none !important;
+		user-select: none;
+	}
+
+	:global(.rail.is-resizing-y),
+	:global(.rail.is-resizing-y *) {
+		cursor: row-resize !important;
 	}
 
 	@media (prefers-reduced-motion: no-preference) {
@@ -1190,12 +2838,19 @@
 		}
 	}
 
+	.rail-main,
+	.rail-foot {
+		transition:
+			opacity 140ms var(--rail-out),
+			visibility 0s linear 0s;
+	}
+
 	.rail-main {
 		display: flex;
 		flex: 1;
 		flex-direction: column;
 		min-height: 0;
-		padding: 10px 10px 6px;
+		padding: 12px 12px 8px;
 		overflow-x: clip;
 		overflow-y: auto;
 		overscroll-behavior: contain;
@@ -1204,21 +2859,285 @@
 	}
 
 	.rail-head {
+		position: relative;
 		display: flex;
 		flex: none;
 		flex-direction: column;
-		gap: 2px;
+		gap: 4px;
 		padding-bottom: 10px;
+	}
+
+	.rail-grip {
+		display: none;
+		position: absolute;
+		top: 4px;
+		right: 1px;
+		place-items: center;
+		width: 30px;
+		height: 30px;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 8px;
+		background: transparent;
+		color: #8f8f8f;
+		cursor: grab;
+		touch-action: none;
+		transition:
+			background-color 130ms ease,
+			color 130ms ease,
+			transform 100ms ease-out;
+	}
+
+	.rail-grip:active {
+		cursor: grabbing;
+		transform: scale(0.94);
+	}
+
+	.rail-grip:focus-visible {
+		outline: 2px solid #aab5ff;
+		outline-offset: 1px;
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.rail-grip:hover {
+			background: rgb(255 253 250 / 0.08);
+			color: var(--color-paper);
+		}
+	}
+
+	.rail-bubble {
+		display: none;
+	}
+
+	.rail-resize,
+	.rail-resize-left {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		z-index: 6;
+		display: none;
+		width: 10px;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		appearance: none;
+		touch-action: none;
+		cursor: col-resize;
+	}
+
+	.rail-resize {
+		right: 0;
+	}
+
+	.rail-resize-left {
+		left: 0;
+	}
+
+	.rail-resize:focus-visible,
+	.rail-resize-left:focus-visible,
+	.rail-resize-top:focus-visible,
+	.rail-resize-y:focus-visible {
+		outline: none;
+	}
+
+	.rail-resize::after,
+	.rail-resize-left::after {
+		content: '';
+		position: absolute;
+		top: 50%;
+		width: 3px;
+		height: 30px;
+		border-radius: 999px;
+		background: rgb(255 253 250 / 0.35);
+		opacity: 0;
+		transform: translateY(-50%) scaleY(0.6);
+		transition:
+			opacity 130ms ease,
+			transform 160ms var(--rail-out);
+	}
+
+	.rail-resize::after {
+		right: 2px;
+	}
+
+	.rail-resize-left::after {
+		left: 2px;
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.rail-resize:hover::after,
+		.rail-resize-left:hover::after {
+			opacity: 1;
+			transform: translateY(-50%) scaleY(1);
+		}
+	}
+
+	.rail-resize:focus-visible::after,
+	.rail-resize-left:focus-visible::after,
+	:global(.rail.is-resizing) .rail-resize::after,
+	:global(.rail.is-resizing) .rail-resize-left::after {
+		opacity: 1;
+		transform: translateY(-50%) scaleY(1);
+	}
+
+	.rail-resize-y,
+	.rail-resize-top {
+		position: absolute;
+		right: 0;
+		left: 0;
+		z-index: 7;
+		display: none;
+		height: 8px;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		appearance: none;
+		touch-action: none;
+		cursor: ns-resize;
+	}
+
+	.rail-resize-y {
+		bottom: 0;
+	}
+
+	.rail-resize-top {
+		top: 0;
+		z-index: 8;
+	}
+
+	.rail-resize-y::after,
+	.rail-resize-top::after {
+		content: '';
+		position: absolute;
+		left: 50%;
+		width: 30px;
+		height: 3px;
+		border-radius: 999px;
+		background: rgb(255 253 250 / 0.35);
+		opacity: 0;
+		transform: translateX(-50%) scaleX(0.6);
+		transition:
+			opacity 130ms ease,
+			transform 160ms var(--rail-out);
+	}
+
+	.rail-resize-y::after {
+		bottom: 2px;
+	}
+
+	.rail-resize-top::after {
+		top: 2px;
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.rail-resize-y:hover::after,
+		.rail-resize-top:hover::after {
+			opacity: 1;
+			transform: translateX(-50%) scaleX(1);
+		}
+	}
+
+	.rail-resize-y:focus-visible::after,
+	.rail-resize-top:focus-visible::after,
+	:global(.rail.is-resizing-y) .rail-resize-y::after,
+	:global(.rail.is-resizing-y) .rail-resize-top::after {
+		opacity: 1;
+		transform: translateX(-50%) scaleX(1);
+	}
+
+	.rail-dock-preview {
+		--rail-ease: cubic-bezier(0.32, 0.72, 0, 1);
+		--rail-out: cubic-bezier(0.23, 1, 0.32, 1);
+		position: fixed;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 45;
+		width: var(--rail-width);
+		overflow: hidden;
+		border-right: 1px solid rgb(255 253 250 / 0.14);
+		background: #0b0b0b;
+		color: var(--color-paper);
+		color-scheme: dark;
+		pointer-events: none;
+		box-shadow: none;
+		transform: translate3d(-102%, 0, 0);
+		transition:
+			transform 260ms var(--rail-out),
+			box-shadow 180ms ease-out;
+		will-change: transform;
+	}
+
+	:global(html.rail-dock-armed) .rail-dock-preview {
+		box-shadow: 24px 0 60px -32px rgb(16 16 16 / 0.38);
+		transform: translate3d(0, 0, 0);
+		transition:
+			transform 420ms var(--rail-ease),
+			box-shadow 260ms ease-out;
+	}
+
+	:global(.rail-dock-ghost) {
+		display: flex;
+		flex-direction: column;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		opacity: 0.55;
+		filter: saturate(0.6) brightness(0.92);
+		transform: translate3d(-22px, 0, 0);
+		transition: transform 220ms var(--rail-out);
+		will-change: transform;
+	}
+
+	:global(html.rail-dock-armed) .rail-dock-preview :global(.rail-dock-ghost) {
+		transform: translate3d(0, 0, 0);
+		transition: transform 600ms var(--rail-ease);
+	}
+
+	.rail-dock-preview :global(.rail-dock-ghost .rail-main) {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
+		scrollbar-width: none;
+	}
+
+	.rail-dock-preview :global(.rail-dock-ghost .overview-notes) {
+		color: #8f8f8f;
+	}
+
+	.rail-dock-preview :global(.rail-dock-ghost .overview-notes.is-warning) {
+		color: #ff9d7e;
+	}
+
+	.rail-dock-preview :global(.rail-dock-ghost-strip) {
+		display: grid;
+		place-items: start center;
+		width: 100%;
+		height: 100%;
+		padding-top: 22px;
+		opacity: 0.55;
+		filter: saturate(0.6) brightness(0.92);
+	}
+
+	.rail-dock-preview :global(.rail-dock-ghost-strip img) {
+		width: 22px;
+		height: 22px;
+		filter: brightness(0) invert(1);
 	}
 
 	.rail-brand {
 		display: flex;
 		align-items: center;
-		gap: 9px;
+		gap: 7px;
 		height: 38px;
-		padding: 0 6px;
+		padding: 0 8px;
 		overflow: clip;
-		border-radius: 6px;
+		border-radius: 8px;
 		color: var(--color-ink);
 		text-decoration: none;
 	}
@@ -1248,11 +3167,11 @@
 	.rail-repo {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 9px;
 		height: 32px;
-		padding: 0 6px;
+		padding: 0 8px;
 		overflow: clip;
-		border-radius: 6px;
+		border-radius: 8px;
 		color: var(--color-muted);
 		text-decoration: none;
 		transition:
@@ -1289,10 +3208,10 @@
 	.rail-overview {
 		display: flex;
 		flex-direction: column;
-		gap: 7px;
+		gap: 8px;
 		min-height: 0;
-		margin: 0 2px;
-		padding: 11px 6px 7px;
+		margin: 0;
+		padding: 10px 8px 8px;
 		overflow: hidden;
 		border-top: 1px solid var(--color-line);
 		opacity: 1;
@@ -1305,7 +3224,7 @@
 	.overview-grid {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
-		gap: 7px 14px;
+		gap: 8px 16px;
 		margin: 0;
 	}
 
@@ -1340,11 +3259,11 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		min-height: 22px;
+		min-height: 24px;
 		margin: 0;
 		padding: 0;
 		border: 0;
-		border-radius: 4px;
+		border-radius: 6px;
 		background: transparent;
 		color: var(--color-quiet);
 		font-family: inherit;
@@ -1374,12 +3293,12 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		min-width: 0;
-		margin: 2px 2px 0;
+		margin: 2px 0 0;
 	}
 
 	.rail-search .rail-search-trigger {
 		grid-area: 1 / 1;
-		height: 34px;
+		height: 36px;
 		opacity: 0;
 		visibility: hidden;
 		pointer-events: none;
@@ -1394,16 +3313,16 @@
 		display: flex;
 		grid-area: 1 / 1;
 		align-items: center;
-		gap: 7px;
+		gap: 8px;
 		box-sizing: border-box;
 		width: 100%;
 		min-width: 0;
-		height: 34px;
+		height: 36px;
 		margin: 0;
-		padding: 0 9px;
+		padding: 0 10px;
 		overflow: clip;
 		border: 1px solid var(--color-line);
-		border-radius: 7px;
+		border-radius: 8px;
 		background: var(--color-canvas);
 		color: var(--color-quiet);
 		font-family: inherit;
@@ -1444,7 +3363,7 @@
 		min-width: 0;
 		overflow: hidden;
 		color: var(--color-quiet);
-		font-size: 12px;
+		font-size: 12.5px;
 		line-height: 1.3;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -1453,9 +3372,9 @@
 
 	.rail-search-kbd {
 		flex: none;
-		padding: 2px 4px;
+		padding: 2px 5px;
 		border: 1px solid var(--color-chip-line);
-		border-radius: 4px;
+		border-radius: 5px;
 		background: var(--color-chip);
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
@@ -1474,8 +3393,8 @@
 
 	.rail-section {
 		display: block;
-		margin: 12px 2px 3px;
-		padding-top: 12px;
+		margin: 12px 0 4px;
+		padding: 12px 8px 0;
 		border-top: 1px solid var(--color-line);
 		color: var(--color-quiet);
 		font-family: var(--font-sans);
@@ -1496,10 +3415,10 @@
 		width: 100%;
 		height: 36px;
 		margin: 0;
-		padding: 0 7px;
+		padding: 0 8px;
 		overflow: clip;
 		border: 0;
-		border-radius: 6px;
+		border-radius: 8px;
 		background: transparent;
 		color: var(--color-muted);
 		font-family: inherit;
@@ -1553,7 +3472,7 @@
 		overflow: hidden;
 		color: var(--color-ink);
 		font-size: 12.5px;
-		font-weight: 450;
+		font-weight: 500;
 		letter-spacing: -0.005em;
 		line-height: 1.25;
 		text-overflow: ellipsis;
@@ -1566,7 +3485,7 @@
 		overflow: hidden;
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
-		font-size: 9.5px;
+		font-size: 10px;
 		line-height: 1.3;
 		letter-spacing: -0.01em;
 		text-overflow: ellipsis;
@@ -1677,7 +3596,7 @@
 
 	.rail-actions {
 		flex: none;
-		margin: 10px 2px 0;
+		margin: 10px 0 0;
 		padding-top: 8px;
 		border-top: 1px solid var(--color-line);
 	}
@@ -1704,7 +3623,7 @@
 		flex-direction: column;
 		gap: 2px;
 		margin: 0;
-		padding: 8px 10px;
+		padding: 8px 12px;
 		border-top: 1px solid var(--color-line);
 	}
 
@@ -2344,6 +4263,7 @@
 			bottom: auto;
 			left: 0;
 			width: auto;
+			height: auto;
 			padding: max(8px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px))
 				8px max(10px, env(safe-area-inset-left, 0px));
 			flex-direction: row;
@@ -2392,7 +4312,8 @@
 			display: none;
 		}
 
-		.rail-collapse {
+		.rail-collapse,
+		.rail-float-toggle {
 			display: none;
 		}
 
@@ -2506,8 +4427,8 @@
 		.rail-search .rail-search-trigger,
 		.rail-search-field,
 		.rail-overview,
-		:global(html.rail-collapsed) .rail-search-field,
-		:global(html.rail-collapsed) .rail-overview {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-search-field,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-overview {
 			transition-delay: 0ms;
 		}
 
@@ -2753,45 +4674,192 @@
 	}
 
 	/* ------------------------------------------------------------------ */
+	/* Floating workspace rail                                             */
+	/* Detached from the board layout: a rounded, elevated card over the   */
+	/* canvas. The shell drops its padding so the board fills the viewport; */
+	/* BoardCanvas reserves the overlay's width in its fit insets.          */
+	/* ------------------------------------------------------------------ */
+
+	@media (min-width: 768px) and (min-height: 541px) {
+		:global(html.rail-floating) .rail {
+			top: var(--rail-float-gutter);
+			left: var(--rail-float-gutter);
+			width: var(--rail-float-width, var(--rail-expanded-width));
+			height: var(--rail-float-height, calc(100dvh - 2 * var(--rail-float-gutter)));
+			max-height: calc(100dvh - 2 * var(--rail-float-gutter));
+			overflow: hidden;
+			border: 1px solid rgb(255 253 250 / 0.14);
+			border-radius: 18px;
+			box-shadow:
+				0 24px 56px -24px rgb(16 16 16 / 0.42),
+				0 10px 22px -14px rgb(16 16 16 / 0.22),
+				inset 0 1px 0 rgb(255 253 250 / 0.08);
+		}
+
+		:global(html.rail-floating.rail-collapsed) .rail {
+			width: 52px;
+			height: 52px;
+			max-height: none;
+			border-radius: 16px;
+			box-shadow:
+				0 18px 40px -18px rgb(16 16 16 / 0.45),
+				0 8px 18px -10px rgb(16 16 16 / 0.22),
+				inset 0 1px 0 rgb(255 253 250 / 0.1);
+		}
+
+		:global(html.rail-floating.rail-collapsed) .rail-main,
+		:global(html.rail-floating.rail-collapsed) .rail-foot {
+			/* Keep the inner layout at its expanded width while hidden so the
+			   bubble can measure the height it will return to without wrapping. */
+			flex: none;
+			width: calc(var(--rail-float-width, var(--rail-expanded-width)) - 2px);
+			height: auto;
+			opacity: 0;
+			visibility: hidden;
+			pointer-events: none;
+			transition:
+				opacity 110ms var(--rail-out),
+				visibility 0s linear 110ms;
+		}
+
+		.rail-bubble {
+			position: absolute;
+			inset: 0;
+			display: grid;
+			place-items: center;
+			width: 100%;
+			height: 100%;
+			margin: 0;
+			padding: 0;
+			border: 0;
+			border-radius: inherit;
+			background: transparent;
+			color: var(--color-paper);
+			cursor: grab;
+			touch-action: none;
+			opacity: 0;
+			visibility: hidden;
+			pointer-events: none;
+			transform: scale(0.86);
+			transition:
+				opacity 120ms var(--rail-out),
+				transform 140ms var(--rail-out),
+				visibility 0s linear 140ms;
+		}
+
+		.rail-bubble:active {
+			cursor: grabbing;
+		}
+
+		.rail-bubble:focus-visible {
+			outline: 2px solid #aab5ff;
+			outline-offset: -4px;
+		}
+
+		.rail-bubble-mark {
+			display: grid;
+			place-items: center;
+			width: 26px;
+			height: 26px;
+			pointer-events: none;
+		}
+
+		.rail-bubble-mark img {
+			display: block;
+			width: 22px;
+			height: 22px;
+			filter: brightness(0) invert(1);
+		}
+
+		.rail-bubble-dot {
+			position: absolute;
+			top: 9px;
+			right: 9px;
+			width: 6px;
+			height: 6px;
+			border-radius: 50%;
+			background: #9aa5ff;
+			box-shadow: 0 0 0 2px #0b0b0b;
+			pointer-events: none;
+		}
+
+		:global(html.rail-floating.rail-collapsed) .rail-bubble {
+			opacity: 1;
+			visibility: visible;
+			pointer-events: auto;
+			transform: scale(1);
+			transition:
+				opacity 240ms var(--rail-out) 60ms,
+				transform 320ms var(--rail-ease) 60ms,
+				visibility 0s linear 0s;
+		}
+
+		@media (hover: hover) and (pointer: fine) {
+			.rail-bubble:hover {
+				background: rgb(255 253 250 / 0.07);
+			}
+		}
+
+		:global(html.rail-floating:not(.rail-collapsed)) .rail-grip {
+			display: grid;
+		}
+
+		:global(html.rail-floating:not(.rail-collapsed)) .rail-resize,
+		:global(html.rail-floating:not(.rail-collapsed)) .rail-resize-left,
+		:global(html.rail-floating:not(.rail-collapsed)) .rail-resize-top,
+		:global(html.rail-floating:not(.rail-collapsed)) .rail-resize-y {
+			display: block;
+		}
+	}
+
+	/* ------------------------------------------------------------------ */
 	/* Collapsed workspace rail                                            */
 	/* A 64px icon strip. Every control keeps its hit target and menu;     */
 	/* only the copy goes away, so the task never changes.                 */
 	/* ------------------------------------------------------------------ */
 
 	@media (min-width: 768px) and (min-height: 541px) {
-		:global(html.rail-collapsed) .rail-head {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-main {
+			padding: 10px 10px 6px;
+		}
+
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-foot {
+			padding: 8px 10px;
+		}
+
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-head {
 			padding-bottom: 6px;
 		}
 
-		:global(html.rail-collapsed) .rail-brand,
-		:global(html.rail-collapsed) .rail-repo {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-brand,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-repo {
 			padding-right: 0;
 			padding-left: 12px;
 		}
 
-		:global(html.rail-collapsed) .rail-brand {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-brand {
 			height: 40px;
 		}
 
-		:global(html.rail-collapsed) .rail-repo {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-repo {
 			height: 36px;
 		}
 
-		:global(html.rail-collapsed) .brand-title,
-		:global(html.rail-collapsed) .repo-name,
-		:global(html.rail-collapsed) .rail-section,
-		:global(html.rail-collapsed) .rail-label,
-		:global(html.rail-collapsed) .rail-value,
-		:global(html.rail-collapsed) .rail-trailing,
-		:global(html.rail-collapsed) .rail-switch {
+		:global(html.rail-collapsed:not(.rail-floating)) .brand-title,
+		:global(html.rail-collapsed:not(.rail-floating)) .repo-name,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-section,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-label,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-value,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-trailing,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-switch {
 			display: none;
 		}
 
-		:global(html.rail-collapsed) .rail-overview-wrap {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-overview-wrap {
 			grid-template-rows: 0fr;
 		}
 
-		:global(html.rail-collapsed) .rail-overview {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-overview {
 			padding-top: 0;
 			padding-bottom: 0;
 			border-top-width: 0;
@@ -2802,18 +4870,18 @@
 				visibility 0s linear 110ms;
 		}
 
-		:global(html.rail-collapsed) .brand-title,
-		:global(html.rail-collapsed) .repo-name,
-		:global(html.rail-collapsed) .rail-section,
-		:global(html.rail-collapsed) .rail-label,
-		:global(html.rail-collapsed) .rail-value,
-		:global(html.rail-collapsed) .rail-trailing,
-		:global(html.rail-collapsed) .rail-switch {
+		:global(html.rail-collapsed:not(.rail-floating)) .brand-title,
+		:global(html.rail-collapsed:not(.rail-floating)) .repo-name,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-section,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-label,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-value,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-trailing,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-switch {
 			opacity: 0;
 			transform: translateX(-4px);
 		}
 
-		:global(html.rail-collapsed) .rail-search .rail-search-trigger {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-search .rail-search-trigger {
 			opacity: 1;
 			visibility: visible;
 			pointer-events: auto;
@@ -2824,7 +4892,7 @@
 				color 130ms ease;
 		}
 
-		:global(html.rail-collapsed) .rail-search-field {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-search-field {
 			opacity: 0;
 			visibility: hidden;
 			pointer-events: none;
@@ -2833,48 +4901,48 @@
 				visibility 0s linear 110ms;
 		}
 
-		:global(html.rail-collapsed) .rail-item {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-item {
 			padding-right: 0;
 			padding-left: 12px;
 		}
 
-		:global(html.rail-collapsed) .rail-account {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-account {
 			padding-left: 10px;
 		}
 
-		:global(html.rail-collapsed) .rail-icon {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-icon {
 			width: 20px;
 			height: 20px;
 		}
 
-		:global(html.rail-collapsed) .rail-account .rail-icon {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-account .rail-icon {
 			width: 24px;
 			height: 24px;
 		}
 
-		:global(html.rail-collapsed) .rail-group {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-group {
 			margin-top: 8px;
 			padding-top: 8px;
 			border-top: 1px solid rgb(255 253 250 / 0.09);
 		}
 
-		:global(html.rail-collapsed) .rail-actions {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-actions {
 			margin-right: 0;
 			margin-left: 0;
 			padding-right: 0;
 			padding-left: 0;
 		}
 
-		:global(html.rail-collapsed) .rail-actions .rail-notes {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-actions .rail-notes {
 			display: flex;
 			opacity: 1;
 		}
 
-		:global(html.rail-collapsed) .rail-notes.is-warning .rail-icon {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-notes.is-warning .rail-icon {
 			color: #ff9d7e;
 		}
 
-		:global(html.rail-collapsed) .rail-avatar {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-avatar {
 			width: 24px;
 			height: 24px;
 		}
@@ -2883,7 +4951,7 @@
 	/* The notes shortcut enters only when collapsed; the collapsed rule above
 	   outranks the shared starting style, so give it a matching entry state. */
 	@starting-style {
-		:global(html.rail-collapsed) .rail-actions .rail-notes {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-actions .rail-notes {
 			opacity: 0;
 			transform: translateX(-4px);
 		}
@@ -2891,13 +4959,242 @@
 
 	/* The collapsed state sets its own transition shorthands; give reduced
 	   motion the last word for every crossfade it introduces. */
+	/* ------------------------------------------------------------------ */
+	/* Vertical density for the floating rail                              */
+	/* Shortening the card folds secondary chrome away instead of letting  */
+	/* the controls clip or scroll: repo becomes an icon, stats become a   */
+	/* quiet values strip with a notes icon, and the footer turns into one */
+	/* line of icon buttons. The dense step drops the overview entirely.   */
+	/* ------------------------------------------------------------------ */
+
+	.rail.is-compact .rail-main {
+		padding: 10px 12px 6px;
+	}
+
+	.rail.is-compact .rail-head {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto auto;
+		grid-template-areas: 'brand repo grip';
+		align-items: center;
+		gap: 2px;
+		padding-bottom: 4px;
+	}
+
+	.rail.is-compact .rail-brand {
+		grid-area: brand;
+		height: 34px;
+		padding: 0 8px;
+		gap: 7px;
+	}
+
+	.rail.is-compact .rail-grip {
+		grid-area: grip;
+		position: static;
+		width: 28px;
+		height: 28px;
+	}
+
+	.rail.is-compact .rail-repo {
+		grid-area: repo;
+		justify-content: center;
+		width: 30px;
+		height: 30px;
+		padding: 0;
+		gap: 0;
+	}
+
+	.rail.is-compact .rail-repo .repo-name,
+	.rail.is-compact .rail-repo .rail-trailing {
+		display: none;
+	}
+
+	.rail.is-compact .rail-overview {
+		flex-direction: row;
+		align-items: center;
+		gap: 6px;
+		margin: 0;
+		padding: 7px 8px 5px;
+	}
+
+	.rail.is-compact .overview-grid {
+		display: flex;
+		align-items: center;
+		gap: 0;
+		flex: 1;
+		min-width: 0;
+		margin: 0;
+	}
+
+	.rail.is-compact .overview-stat {
+		flex: 1 1 0;
+		min-width: 0;
+		justify-content: center;
+		padding: 0 2px;
+	}
+
+	.rail.is-compact .overview-stat + .overview-stat {
+		border-left: 1px solid rgb(255 253 250 / 0.09);
+	}
+
+	.rail.is-compact .overview-stat dt {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	.rail.is-compact .overview-stat dd {
+		color: #b9b9b9;
+		font-size: 11px;
+	}
+
+	.rail.is-compact .overview-notes {
+		flex: none;
+		justify-content: center;
+		width: 26px;
+		height: 26px;
+		min-height: 0;
+		margin: 0;
+		padding: 0;
+		gap: 0;
+		border-radius: 6px;
+	}
+
+	.rail.is-compact .overview-notes-label,
+	.rail.is-compact :global(.overview-notes-chevron) {
+		display: none;
+	}
+
+	.rail.is-compact .rail-section {
+		display: none;
+	}
+
+	.rail.is-compact .rail-group {
+		margin-top: 4px;
+		padding-top: 4px;
+		border-top: 1px solid rgb(255 253 250 / 0.09);
+	}
+
+	.rail.is-compact .rail-item {
+		height: 32px;
+	}
+
+	.rail.is-compact .rail-search-field,
+	.rail.is-compact .rail-search .rail-search-trigger {
+		height: 32px;
+	}
+
+	.rail.is-compact .rail-actions {
+		margin-top: 6px;
+		padding-top: 5px;
+	}
+
+	.rail.is-compact .rail-foot {
+		flex-direction: row;
+		align-items: center;
+		gap: 2px;
+		padding: 6px 12px 8px;
+	}
+
+	.rail.is-compact .rail-foot .rail-item {
+		flex: 1 1 0;
+		justify-content: center;
+		width: auto;
+		height: 34px;
+		padding: 0;
+		gap: 0;
+	}
+
+	.rail.is-compact .rail-foot .rail-label,
+	.rail.is-compact .rail-foot .rail-value,
+	.rail.is-compact .rail-foot .rail-trailing {
+		display: none;
+	}
+
+	.rail.is-dense .rail-overview-wrap {
+		grid-template-rows: 0fr;
+	}
+
+	.rail.is-dense .rail-overview {
+		padding-top: 0;
+		padding-bottom: 0;
+		border-top-width: 0;
+		opacity: 0;
+		visibility: hidden;
+		transition:
+			opacity 110ms var(--rail-out),
+			visibility 0s linear 110ms;
+	}
+
+	.rail.is-dense .rail-main {
+		padding: 8px 12px 4px;
+	}
+
+	.rail.is-dense .rail-head {
+		padding-bottom: 2px;
+	}
+
+	.rail.is-dense .rail-brand {
+		height: 32px;
+	}
+
+	.rail.is-dense .rail-grip {
+		width: 26px;
+		height: 26px;
+	}
+
+	.rail.is-dense .rail-repo {
+		width: 28px;
+		height: 28px;
+	}
+
+	.rail.is-dense .rail-group {
+		margin-top: 3px;
+		padding-top: 3px;
+	}
+
+	.rail.is-dense .rail-item {
+		height: 30px;
+	}
+
+	.rail.is-dense .rail-search-field,
+	.rail.is-dense .rail-search .rail-search-trigger {
+		height: 30px;
+	}
+
+	.rail.is-dense .rail-actions {
+		margin-top: 4px;
+		padding-top: 4px;
+	}
+
+	.rail.is-dense .rail-foot {
+		padding-top: 4px;
+		padding-bottom: 8px;
+	}
+
+	.rail.is-dense .rail-foot .rail-item {
+		height: 30px;
+	}
+
 	@media (prefers-reduced-motion: reduce) {
+		.rail-main,
+		.rail-foot,
+		.rail-grip,
+		.rail-bubble,
+		.rail-resize::after,
+		.rail-resize-left::after,
+		.rail-resize-y::after,
+		.rail-resize-top::after,
+		.rail-dock-preview,
+		:global(.rail-dock-ghost),
 		.rail-overview,
 		.rail-actions .rail-notes,
 		.rail-search .rail-search-trigger,
-		:global(html.rail-collapsed) .rail-search .rail-search-trigger,
-		:global(html.rail-collapsed) .rail-search-field,
-		:global(html.rail-collapsed) .rail-overview {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-search .rail-search-trigger,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-search-field,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-overview {
 			transition-duration: 0ms;
 			transition-delay: 0ms;
 		}

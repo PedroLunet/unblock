@@ -12,6 +12,9 @@
 		| 'chevron-right'
 		| 'chevrons-left'
 		| 'chevrons-right'
+		| 'dock'
+		| 'float'
+		| 'grip'
 		| 'external'
 		| 'check'
 		| 'x'
@@ -103,6 +106,19 @@
 		{:else if name === 'chevrons-right'}
 			<path d="m6 17 5-5-5-5" />
 			<path d="m13 17 5-5-5-5" />
+		{:else if name === 'dock'}
+			<rect x="3" y="4" width="18" height="16" rx="2.5" />
+			<path d="M9 4v16" />
+		{:else if name === 'float'}
+			<rect x="3" y="4" width="18" height="16" rx="2.5" />
+			<rect x="7.5" y="7.5" width="10" height="9" rx="1.5" />
+		{:else if name === 'grip'}
+			<circle cx="9" cy="6" r="1.4" fill="currentColor" stroke="none" />
+			<circle cx="15" cy="6" r="1.4" fill="currentColor" stroke="none" />
+			<circle cx="9" cy="12" r="1.4" fill="currentColor" stroke="none" />
+			<circle cx="15" cy="12" r="1.4" fill="currentColor" stroke="none" />
+			<circle cx="9" cy="18" r="1.4" fill="currentColor" stroke="none" />
+			<circle cx="15" cy="18" r="1.4" fill="currentColor" stroke="none" />
 		{:else if name === 'external'}
 			<path d="M15 3h6v6" />
 			<path d="M10 14 21 3" />

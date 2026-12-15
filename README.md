@@ -92,6 +92,39 @@ through the list, Enter opens the active entry (or submits the typed repository
 when none is active), Escape dismisses the panel, and **Clear** empties the
 list. Signing out clears it along with the repository cache.
 
+## Sidebar modes
+
+On desktop the left workspace rail can stay **docked** as a full-height column
+that shrinks the board, or **float** as a compact rounded card over the
+full-width canvas. Toggle it from **Float sidebar / Dock sidebar** in the rail
+footer or with `⌘\` (`Ctrl+\`), and collapse it independently: a docked rail
+becomes the 64px icon strip, while a floating rail shrinks to a small floating
+bubble. The floating card is resizable from **all four edges**: left/right
+resize width anchored to the opposite edge (**240–520px**), and top/bottom
+resize height anchored to the opposite edge (**330px minimum**, up to the
+available viewport height), with double-click reset and arrow keys/Home/End on
+each edge handle. As it gets shorter, secondary chrome folds away: the repo
+becomes an icon, the overview becomes a values strip with the data notes as an
+icon-only hover action, the Filters label disappears, rows tighten, and
+Account/Dock/Collapse become one row of icon buttons; at the smallest step the
+overview drops entirely so the minimum height still fits without scrolling. The
+card and bubble can be dragged anywhere inside the viewport by their grip (or
+with arrow keys on the grip). Dragging past the left edge arms a muted ghost of
+the docked sidebar that **slides in from the left edge** (with a little content
+parallax and dimmed, desaturated contents); releasing there disarms the preview
+and promotes the real docked sidebar in place as its contents settle from muted
+to full, with no duplicate card left behind. Toggling from the footer or
+shortcut morphs the rail itself from its card geometry into the docked column
+(or the 64px strip if it was the bubble). When the floating card overlaps the
+legend or the zoom controls in either left corner, both slide together to the
+right with a damped spring and return once the card is clear. Position, width
+and custom height are remembered in `localStorage`
+(`unblock:rail-float-position`, `unblock:rail-float-width`,
+`unblock:rail-float-height`) along with the mode; the mode is applied before
+first paint, and the board's viewport is compensated during the mode change so
+cards stay anchored. Fit/focus insets account for wherever the floating card
+ends up. Phones and short windows keep the compact top bar.
+
 ## Refreshing data
 
 The board's **Refresh** action always refetches from GitHub — a full refetch is

@@ -83,6 +83,7 @@
 		fitView: () => void;
 		focusIssue: (issueNumber: number) => void;
 		selectIssue: (issueNumber: number) => void;
+		compensateRailChange: (nextFloating: boolean) => void;
 	} | null>(null);
 
 	let options = $derived(
@@ -379,6 +380,10 @@
 		selectedNumber = null;
 	}
 
+	function handleFloatModeChange(nextFloating: boolean): void {
+		canvas?.compensateRailChange(nextFloating);
+	}
+
 	/**
 	 * Fold a successful edit into the board without refetching. The mutated
 	 * fields come back from GitHub; dependency data is unaffected.
@@ -540,6 +545,7 @@
 		{authNext}
 		onrefresh={() => void refresh()}
 		onsignout={handleSignOut}
+		onfloatmodechange={handleFloatModeChange}
 	/>
 
 	<main id="board-canvas" class="relative h-full" tabindex="-1" aria-label="Issue board">
@@ -550,6 +556,7 @@
 					bind:nodes
 					bind:edges
 					highlightNodeId={selectedNumber}
+					rightInset={drawerOpen ? 476 : 0}
 					onissueclick={handleIssueClick}
 					onpaneclick={closeDrawer}
 				/>
@@ -708,6 +715,25 @@
 	@media (min-width: 768px) and (min-height: 541px) {
 		.board-shell {
 			padding-left: var(--rail-width);
+		}
+
+		:global(html.rail-floating) .board-shell {
+			padding-left: 0;
+		}
+
+		/* Centre board overlays in the strip left clear by a floating rail on
+		   the left half; BoardNav publishes that edge as --rail-float-chrome-left. */
+		:global(html.rail-floating) .board-alert-stack,
+		:global(html.rail-floating) .board-notice-stack {
+			left: calc(50% + var(--rail-float-chrome-left, 0px) / 2);
+		}
+
+		:global(html.rail-floating) .board-loading {
+			padding-left: calc(24px + var(--rail-float-chrome-left, 0px));
+		}
+
+		:global(html.rail-floating) .board-empty {
+			padding-left: calc(24px + var(--rail-float-chrome-left, 0px));
 		}
 
 		@media (prefers-reduced-motion: no-preference) {
