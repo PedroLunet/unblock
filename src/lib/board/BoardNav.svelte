@@ -1469,6 +1469,339 @@
 		nudgeFloat(dx, dy);
 	}
 
+	function applyFloatWidthFromEdge(edge: 'left' | 'right', rawWidth: number, persist = true): void {
+		if (edge === 'right') {
+			applyFloatWidth(rawWidth, persist);
+			return;
+		}
+		const rightEdge = floatPos.x + floatWidth;
+		const maxWidth = Math.max(
+			RAIL_FLOAT_MIN_WIDTH,
+			Math.min(RAIL_FLOAT_MAX_WIDTH, rightEdge - RAIL_FLOAT_EDGE_PAD)
+		);
+		const width = Math.min(maxWidth, Math.max(RAIL_FLOAT_MIN_WIDTH, Math.round(rawWidth)));
+		const nextX = rightEdge - width;
+		const changed = width !== floatWidth || nextX !== floatPos.x;
+		if (width !== floatWidth) floatWidth = width;
+		if (nextX !== floatPos.x) floatPos = { ...floatPos, x: nextX };
+		if (changed) {
+			refreshFloatHeight();
+			syncFloatChromeInset();
+		}
+		if (persist) {
+			writeFloatWidth(width);
+			if (changed) writeFloatPosition(floatPos);
+		}
+	}
+
+	function applyFloatHeightFromEdge(
+		edge: 'top' | 'bottom',
+		rawHeight: number,
+		persist = true
+	): void {
+		if (edge === 'bottom') {
+			applyFloatHeight(rawHeight, persist);
+			return;
+		}
+		const current = floatHeight ?? measureFloatingNaturalHeight();
+		const bottomEdge = floatPos.y + current;
+		const maxHeight = Math.max(
+			RAIL_FLOAT_MIN_HEIGHT,
+			Math.min(maxFloatHeight(), bottomEdge - RAIL_FLOAT_EDGE_PAD)
+		);
+		const height = Math.min(maxHeight, Math.max(RAIL_FLOAT_MIN_HEIGHT, Math.round(rawHeight)));
+		const nextY = bottomEdge - height;
+		const changed = height !== floatHeight || nextY !== floatPos.y;
+		if (height !== floatHeight) floatHeight = height;
+		if (nextY !== floatPos.y) floatPos = { ...floatPos, y: nextY };
+		if (persist) {
+			floatHeightCustom = true;
+			writeFloatHeight(height);
+			if (changed) writeFloatPosition(floatPos);
+		}
+	}
+
+	function beginFloatResize(event: PointerEvent, edge: ResizeEdge): void {
+		if (!railFloating || railCollapsed || isMobile) return;
+		if (!event.isPrimary) return;
+		if (event.pointerType === 'mouse' && event.button !== 0) return;
+		if (floatDrag || floatResize) return;
+		const rail = railEl;
+		if (!rail) return;
+		settleActiveFloatMotion();
+		closeMenu(false);
+		const horizontal = edge === 'left' || edge === 'right';
+		const handle = event.currentTarget instanceof HTMLElement ? event.currentTarget : rail;
+		let startSize: number;
+		if (horizontal) {
+			startSize = floatWidth;
+		} else {
+			startSize = floatHeight ?? measureFloatingNaturalHeight();
+			if (floatHeight === null) floatHeight = startSize;
+		}
+		floatResize = {
+			pointerId: event.pointerId,
+			handle,
+			edge,
+			startClient: horizontal ? event.clientX : event.clientY,
+			startSize,
+			startX: floatPos.x,
+			startY: floatPos.y,
+			startCustom: floatHeightCustom,
+			moved: false,
+			pendingClient: null
+		};
+		rail.classList.add(horizontal ? 'is-resizing' : 'is-resizing-y');
+		try {
+			handle.setPointerCapture(event.pointerId);
+		} catch {
+			// The pointer may already be gone.
+		}
+		window.addEventListener('pointermove', handleFloatResizeMove);
+		window.addEventListener('pointerup', handleFloatResizeUp);
+		window.addEventListener('pointercancel', handleFloatResizeCancel);
+	}
+
+	function cancelResizeFrame(): void {
+		if (resizeFrame === null) return;
+		cancelAnimationFrame(resizeFrame);
+		resizeFrame = null;
+	}
+
+	function applyFloatResizePointer(): void {
+		const resize = floatResize;
+		if (!resize || resize.pendingClient === null) return;
+		const pending = resize.pendingClient;
+		resize.pendingClient = null;
+		const delta = pending - resize.startClient;
+		resize.moved = true;
+		if (resize.edge === 'right') {
+			const next = Math.min(
+				maxFloatWidthAt(resize.startX),
+				Math.max(RAIL_FLOAT_MIN_WIDTH, Math.round(resize.startSize + delta))
+			);
+			if (next !== floatWidth) floatWidth = next;
+		} else if (resize.edge === 'left') {
+			const rightEdge = resize.startX + resize.startSize;
+			const maxWidth = Math.max(
+				RAIL_FLOAT_MIN_WIDTH,
+				Math.min(RAIL_FLOAT_MAX_WIDTH, rightEdge - RAIL_FLOAT_EDGE_PAD)
+			);
+			const next = Math.min(
+				maxWidth,
+				Math.max(RAIL_FLOAT_MIN_WIDTH, Math.round(resize.startSize - delta))
+			);
+			if (next !== floatWidth) floatWidth = next;
+			const nextX = rightEdge - next;
+			if (floatPos.x !== nextX) floatPos = { ...floatPos, x: nextX };
+		} else if (resize.edge === 'bottom') {
+			floatHeightCustom = true;
+			const next = Math.min(
+				maxFloatHeightAt(resize.startY),
+				Math.max(RAIL_FLOAT_MIN_HEIGHT, Math.round(resize.startSize + delta))
+			);
+			if (next !== floatHeight) floatHeight = next;
+			if (floatPos.y !== resize.startY) floatPos = { ...floatPos, y: resize.startY };
+		} else {
+			floatHeightCustom = true;
+			const bottomEdge = resize.startY + resize.startSize;
+			const maxHeight = Math.max(
+				RAIL_FLOAT_MIN_HEIGHT,
+				Math.min(maxFloatHeight(), bottomEdge - RAIL_FLOAT_EDGE_PAD)
+			);
+			const next = Math.min(
+				maxHeight,
+				Math.max(RAIL_FLOAT_MIN_HEIGHT, Math.round(resize.startSize - delta))
+			);
+			if (next !== floatHeight) floatHeight = next;
+			const nextY = bottomEdge - next;
+			if (floatPos.y !== nextY) floatPos = { ...floatPos, y: nextY };
+		}
+	}
+
+	function handleFloatResizeMove(event: PointerEvent): void {
+		const resize = floatResize;
+		if (!resize || event.pointerId !== resize.pointerId) return;
+		if (!event.isPrimary) {
+			finishFloatResize(false);
+			return;
+		}
+		const horizontal = resize.edge === 'left' || resize.edge === 'right';
+		resize.pendingClient = horizontal ? event.clientX : event.clientY;
+		if (resizeFrame === null) {
+			resizeFrame = requestAnimationFrame(() => {
+				resizeFrame = null;
+				applyFloatResizePointer();
+			});
+		}
+		event.preventDefault();
+	}
+
+	function handleFloatResizeUp(event: PointerEvent): void {
+		const resize = floatResize;
+		if (!resize || event.pointerId !== resize.pointerId) return;
+		cancelResizeFrame();
+		const hadMoved = resize.moved || resize.pendingClient !== null;
+		if (hadMoved) {
+			const horizontal = resize.edge === 'left' || resize.edge === 'right';
+			resize.pendingClient = horizontal ? event.clientX : event.clientY;
+			applyFloatResizePointer();
+		}
+		finishFloatResize(true);
+	}
+
+	function handleFloatResizeCancel(event: PointerEvent): void {
+		const resize = floatResize;
+		if (!resize || event.pointerId !== resize.pointerId) return;
+		cancelResizeFrame();
+		finishFloatResize(false);
+	}
+
+	function detachFloatResize(resize: FloatResize): void {
+		if (floatResize === resize) floatResize = null;
+		cancelResizeFrame();
+		window.removeEventListener('pointermove', handleFloatResizeMove);
+		window.removeEventListener('pointerup', handleFloatResizeUp);
+		window.removeEventListener('pointercancel', handleFloatResizeCancel);
+		const handle = resize.handle;
+		try {
+			if (handle.hasPointerCapture(resize.pointerId))
+				handle.releasePointerCapture(resize.pointerId);
+		} catch {
+			// The capture may already have been released.
+		}
+	}
+
+	function finishFloatResize(commit: boolean): void {
+		const resize = floatResize;
+		if (!resize) return;
+		detachFloatResize(resize);
+		railEl?.classList.remove('is-resizing', 'is-resizing-y');
+		const horizontal = resize.edge === 'left' || resize.edge === 'right';
+		if (!commit) {
+			if (horizontal) {
+				floatWidth = resize.startSize;
+			} else {
+				floatHeight = resize.startSize;
+				floatHeightCustom = resize.startCustom;
+			}
+			floatPos = { x: resize.startX, y: resize.startY };
+			return;
+		}
+		if (horizontal) {
+			writeFloatWidth(floatWidth);
+			if (resize.edge === 'left') {
+				const rightEdge = resize.startX + resize.startSize;
+				floatPos = { ...floatPos, x: rightEdge - floatWidth, y: resize.startY };
+			} else {
+				floatPos = { ...floatPos, x: resize.startX };
+			}
+			if (floatPos.x !== resize.startX || floatPos.y !== resize.startY) {
+				writeFloatPosition(floatPos);
+			}
+			refreshFloatHeight();
+			clampFloatNow(true);
+			syncFloatChromeInset();
+			return;
+		}
+		if (!resize.moved && !resize.startCustom) {
+			floatHeightCustom = false;
+			return;
+		}
+		floatHeightCustom = true;
+		const height = Math.max(RAIL_FLOAT_MIN_HEIGHT, floatHeight ?? resize.startSize);
+		if (resize.edge === 'bottom') {
+			const finalHeight = Math.min(maxFloatHeightAt(resize.startY), height);
+			floatHeight = finalHeight;
+			floatPos = { ...floatPos, y: resize.startY };
+		} else {
+			const bottomEdge = resize.startY + resize.startSize;
+			const maxHeight = Math.max(
+				RAIL_FLOAT_MIN_HEIGHT,
+				Math.min(maxFloatHeight(), bottomEdge - RAIL_FLOAT_EDGE_PAD)
+			);
+			const finalHeight = Math.min(maxHeight, height);
+			floatHeight = finalHeight;
+			floatPos = { ...floatPos, y: bottomEdge - finalHeight };
+		}
+		writeFloatHeight(floatHeight);
+		if (floatPos.x !== resize.startX || floatPos.y !== resize.startY) {
+			writeFloatPosition(floatPos);
+		}
+		clampFloatNow(true);
+		syncFloatChromeInset();
+	}
+
+	function handleFloatResizeKeydown(event: KeyboardEvent, edge: ResizeEdge): void {
+		if (!railFloating || railCollapsed) return;
+		const step = event.shiftKey ? 48 : 16;
+		const horizontal = edge === 'left' || edge === 'right';
+		if (horizontal) {
+			const growKey = edge === 'right' ? 'ArrowRight' : 'ArrowLeft';
+			const shrinkKey = edge === 'right' ? 'ArrowLeft' : 'ArrowRight';
+			const next =
+				event.key === growKey
+					? floatWidth + step
+					: event.key === shrinkKey
+						? floatWidth - step
+						: event.key === 'Home'
+							? RAIL_FLOAT_MIN_WIDTH
+							: event.key === 'End'
+								? RAIL_FLOAT_MAX_WIDTH
+								: null;
+			if (next === null) return;
+			event.preventDefault();
+			applyFloatWidthFromEdge(edge, next);
+			return;
+		}
+		const current = floatHeight ?? measureFloatingNaturalHeight();
+		const growKey = edge === 'bottom' ? 'ArrowDown' : 'ArrowUp';
+		const shrinkKey = edge === 'bottom' ? 'ArrowUp' : 'ArrowDown';
+		const next =
+			event.key === growKey
+				? current + step
+				: event.key === shrinkKey
+					? current - step
+					: event.key === 'Home'
+						? RAIL_FLOAT_MIN_HEIGHT
+						: event.key === 'End'
+							? maxFloatHeight()
+							: null;
+		if (next === null) return;
+		event.preventDefault();
+		applyFloatHeightFromEdge(edge, next);
+	}
+
+	function resetFloatWidth(edge: 'left' | 'right' = 'right'): void {
+		if (!railFloating || railCollapsed) return;
+		applyFloatWidthFromEdge(edge, railExpandedWidth());
+	}
+
+	function resetFloatHeight(edge: 'top' | 'bottom' = 'bottom'): void {
+		if (!railFloating || railCollapsed) return;
+		if (edge === 'bottom') {
+			resetFloatHeightPreference(true);
+			return;
+		}
+		floatHeightCustom = false;
+		clearFloatHeightPreference();
+		const regular = measureRegularNaturalHeight();
+		if (!regular) return;
+		const current = floatHeight ?? regular;
+		const bottomEdge = floatPos.y + current;
+		const maxHeight = Math.max(
+			RAIL_FLOAT_MIN_HEIGHT,
+			Math.min(maxFloatHeight(), bottomEdge - RAIL_FLOAT_EDGE_PAD)
+		);
+		const next = Math.min(maxHeight, Math.max(RAIL_FLOAT_MIN_HEIGHT, Math.round(regular)));
+		const nextY = bottomEdge - next;
+		floatHeight = next;
+		if (nextY !== floatPos.y) {
+			floatPos = { ...floatPos, y: nextY };
+			writeFloatPosition(floatPos);
+		}
+	}
+
 	function focusPanelStart(): void {
 		void tick().then(() => {
 			if (!panelOpen || !isMobile) return;
@@ -2102,6 +2435,65 @@
 		{/if}
 	</button>
 
+	<button
+		type="button"
+		class="rail-resize-left"
+		role="slider"
+		aria-orientation="horizontal"
+		aria-label="Resize floating sidebar from the left edge"
+		aria-valuemin={RAIL_FLOAT_MIN_WIDTH}
+		aria-valuemax={RAIL_FLOAT_MAX_WIDTH}
+		aria-valuenow={Math.round(floatWidth)}
+		title="Drag to resize · double-click to reset"
+		onpointerdown={(event) => beginFloatResize(event, 'left')}
+		ondblclick={() => resetFloatWidth('left')}
+		onkeydown={(event) => handleFloatResizeKeydown(event, 'left')}
+	></button>
+
+	<button
+		type="button"
+		class="rail-resize"
+		role="slider"
+		aria-orientation="horizontal"
+		aria-label="Resize floating sidebar from the right edge"
+		aria-valuemin={RAIL_FLOAT_MIN_WIDTH}
+		aria-valuemax={Math.round(maxFloatWidthAt(floatPos.x))}
+		aria-valuenow={Math.round(floatWidth)}
+		title="Drag to resize · double-click to reset"
+		onpointerdown={(event) => beginFloatResize(event, 'right')}
+		ondblclick={() => resetFloatWidth('right')}
+		onkeydown={(event) => handleFloatResizeKeydown(event, 'right')}
+	></button>
+
+	<button
+		type="button"
+		class="rail-resize-top"
+		role="slider"
+		aria-orientation="vertical"
+		aria-label="Resize floating sidebar from the top edge"
+		aria-valuemin={RAIL_FLOAT_MIN_HEIGHT}
+		aria-valuemax={Math.round(maxFloatHeight())}
+		aria-valuenow={Math.round(floatHeight ?? maxFloatHeight())}
+		title="Drag to resize · double-click to reset"
+		onpointerdown={(event) => beginFloatResize(event, 'top')}
+		ondblclick={() => resetFloatHeight('top')}
+		onkeydown={(event) => handleFloatResizeKeydown(event, 'top')}
+	></button>
+
+	<button
+		type="button"
+		class="rail-resize-y"
+		role="slider"
+		aria-orientation="vertical"
+		aria-label="Resize floating sidebar from the bottom edge"
+		aria-valuemin={RAIL_FLOAT_MIN_HEIGHT}
+		aria-valuemax={Math.round(maxFloatHeightAt(floatPos.y))}
+		aria-valuenow={Math.round(floatHeight ?? maxFloatHeight())}
+		title="Drag to resize · double-click to reset"
+		onpointerdown={(event) => beginFloatResize(event, 'bottom')}
+		ondblclick={() => resetFloatHeight('bottom')}
+		onkeydown={(event) => handleFloatResizeKeydown(event, 'bottom')}
+	></button>
 </nav>
 
 <div class="rail-dock-preview" aria-hidden="true" inert bind:this={dockPreviewEl}></div>
