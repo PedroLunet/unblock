@@ -83,6 +83,7 @@
 		fitView: () => void;
 		focusIssue: (issueNumber: number) => void;
 		selectIssue: (issueNumber: number) => void;
+		compensateRailChange: (nextFloating: boolean) => void;
 	} | null>(null);
 
 	let options = $derived(
@@ -379,6 +380,10 @@
 		selectedNumber = null;
 	}
 
+	function handleFloatModeChange(nextFloating: boolean): void {
+		canvas?.compensateRailChange(nextFloating);
+	}
+
 	/**
 	 * Fold a successful edit into the board without refetching. The mutated
 	 * fields come back from GitHub; dependency data is unaffected.
@@ -540,6 +545,7 @@
 		{authNext}
 		onrefresh={() => void refresh()}
 		onsignout={handleSignOut}
+		onfloatmodechange={handleFloatModeChange}
 	/>
 
 	<main id="board-canvas" class="relative h-full" tabindex="-1" aria-label="Issue board">
