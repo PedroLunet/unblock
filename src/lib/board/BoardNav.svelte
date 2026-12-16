@@ -2776,9 +2776,20 @@
 />
 
 <style>
-	.rail {
+	.rail,
+	.rail-dock-preview {
 		--rail-ease: cubic-bezier(0.32, 0.72, 0, 1);
 		--rail-out: cubic-bezier(0.23, 1, 0.32, 1);
+		/* Shared geometry knobs keep rows, headers and hairlines in column. */
+		--rail-pad-x: 12px;
+		--rail-row-px: 8px;
+		--rail-row-h: 36px;
+		--rail-row-gap: 9px;
+		--rail-icon-box: 18px;
+		--rail-radius: 8px;
+	}
+
+	.rail {
 		position: fixed;
 		top: 0;
 		left: 0;
@@ -2858,7 +2869,7 @@
 		flex: 1;
 		flex-direction: column;
 		min-height: 0;
-		padding: 12px 12px 8px;
+		padding: 12px var(--rail-pad-x) 8px;
 		overflow-x: clip;
 		overflow-y: auto;
 		overscroll-behavior: contain;
@@ -3143,9 +3154,9 @@
 		align-items: center;
 		gap: 7px;
 		height: 38px;
-		padding: 0 8px;
+		padding: 0 var(--rail-row-px);
 		overflow: clip;
-		border-radius: 8px;
+		border-radius: var(--rail-radius);
 		color: var(--color-ink);
 		text-decoration: none;
 	}
@@ -3175,11 +3186,11 @@
 	.rail-repo {
 		display: flex;
 		align-items: center;
-		gap: 9px;
+		gap: var(--rail-row-gap);
 		height: 32px;
-		padding: 0 8px;
+		padding: 0 var(--rail-row-px);
 		overflow: clip;
-		border-radius: 8px;
+		border-radius: var(--rail-radius);
 		color: var(--color-muted);
 		text-decoration: none;
 		transition:
@@ -3219,7 +3230,7 @@
 		gap: 8px;
 		min-height: 0;
 		margin: 0;
-		padding: 10px 8px 8px;
+		padding: 10px var(--rail-row-px) 8px;
 		overflow: hidden;
 		border-top: 1px solid var(--color-line);
 		opacity: 1;
@@ -3306,7 +3317,7 @@
 
 	.rail-search .rail-search-trigger {
 		grid-area: 1 / 1;
-		height: 36px;
+		height: var(--rail-row-h);
 		opacity: 0;
 		visibility: hidden;
 		pointer-events: none;
@@ -3325,7 +3336,7 @@
 		box-sizing: border-box;
 		width: 100%;
 		min-width: 0;
-		height: 36px;
+		height: var(--rail-row-h);
 		margin: 0;
 		padding: 0 10px;
 		overflow: clip;
@@ -3402,7 +3413,7 @@
 	.rail-section {
 		display: block;
 		margin: 12px 0 4px;
-		padding: 12px 8px 0;
+		padding: 12px var(--rail-row-px) 0;
 		border-top: 1px solid var(--color-line);
 		color: var(--color-quiet);
 		font-family: var(--font-sans);
@@ -3418,15 +3429,15 @@
 		display: flex;
 		flex: none;
 		align-items: center;
-		gap: 9px;
+		gap: var(--rail-row-gap);
 		box-sizing: border-box;
 		width: 100%;
-		height: 36px;
+		height: var(--rail-row-h);
 		margin: 0;
-		padding: 0 8px;
+		padding: 0 var(--rail-row-px);
 		overflow: clip;
 		border: 0;
-		border-radius: 8px;
+		border-radius: var(--rail-radius);
 		background: transparent;
 		color: var(--color-muted);
 		font-family: inherit;
@@ -3468,8 +3479,8 @@
 		display: grid;
 		flex: none;
 		place-items: center;
-		width: 18px;
-		height: 18px;
+		width: var(--rail-icon-box);
+		height: var(--rail-icon-box);
 		color: var(--color-quiet);
 		transition: color 130ms ease;
 	}
@@ -3631,7 +3642,7 @@
 		flex-direction: column;
 		gap: 2px;
 		margin: 0;
-		padding: 8px 12px;
+		padding: 8px var(--rail-pad-x);
 		border-top: 1px solid var(--color-line);
 	}
 
