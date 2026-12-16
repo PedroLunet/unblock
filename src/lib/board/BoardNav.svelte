@@ -3493,8 +3493,9 @@
 		cursor: pointer;
 		touch-action: manipulation;
 		transition:
-			background-color 130ms ease,
-			color 130ms ease;
+			background-color 120ms ease,
+			color 120ms ease,
+			transform 100ms ease-out;
 	}
 
 	.rail-item:disabled {
@@ -3520,6 +3521,11 @@
 		color: var(--color-ink);
 	}
 
+	.rail-item:active:not(:disabled) {
+		background: var(--rail-press);
+		transform: scale(0.985);
+	}
+
 	.rail-icon {
 		position: relative;
 		display: grid;
@@ -3528,7 +3534,7 @@
 		width: var(--rail-icon-box);
 		height: var(--rail-icon-box);
 		color: var(--color-quiet);
-		transition: color 130ms ease;
+		transition: color 120ms ease;
 	}
 
 	.rail-label {
@@ -3542,6 +3548,7 @@
 		line-height: 1.25;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		transition: color 120ms ease;
 	}
 
 	.rail-value {
@@ -3551,10 +3558,12 @@
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
 		font-size: 10px;
+		font-variant-numeric: tabular-nums;
 		line-height: 1.3;
 		letter-spacing: -0.01em;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		transition: color 120ms ease;
 	}
 
 	.rail-item.is-set .rail-value {
@@ -3565,11 +3574,20 @@
 		display: grid;
 		flex: none;
 		place-items: center;
-		width: 13px;
-		height: 13px;
+		width: 14px;
+		height: 14px;
 		color: var(--color-quiet);
-		opacity: 0.55;
-		transition: opacity 130ms ease;
+		opacity: 0;
+		transform: translateX(-2px);
+		transition:
+			opacity 120ms ease,
+			transform 160ms var(--rail-out),
+			color 120ms ease;
+	}
+
+	.rail-item.is-open .rail-trailing {
+		opacity: 0.9;
+		transform: translateX(0);
 	}
 
 	.rail-dot {
@@ -3596,8 +3614,8 @@
 	.rail-switch {
 		position: relative;
 		flex: none;
-		width: 24px;
-		height: 14px;
+		width: 26px;
+		height: 15px;
 		border-radius: 999px;
 		background: color-mix(in oklab, var(--color-warm) 80%, transparent);
 		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-warm) 70%, var(--color-quiet));
@@ -3608,8 +3626,8 @@
 		position: absolute;
 		top: 2px;
 		left: 2px;
-		width: 10px;
-		height: 10px;
+		width: 11px;
+		height: 11px;
 		border-radius: 50%;
 		background: var(--color-paper);
 		box-shadow: 0 1px 2px rgb(29 29 29 / 0.24);
@@ -3622,7 +3640,7 @@
 	}
 
 	.rail-switch.is-on > span {
-		transform: translateX(10px);
+		transform: translateX(11px);
 	}
 
 	/* The copy leaves before the column finishes closing and returns as the
@@ -3665,7 +3683,7 @@
 
 	.rail-actions {
 		flex: none;
-		margin: 10px 0 0;
+		margin: 12px 0 0;
 		padding-top: 8px;
 		border-top: 1px solid var(--color-line);
 	}
@@ -4604,6 +4622,11 @@
 		color: #ff9d7e;
 	}
 
+	.rail .overview-notes:active {
+		background: var(--rail-hover);
+		color: var(--rail-text-strong);
+	}
+
 	.rail-search-field {
 		border-color: transparent;
 		background: rgb(255 253 250 / 0.055);
@@ -4612,6 +4635,10 @@
 
 	.rail-search-field:focus-visible {
 		outline-color: var(--rail-periwinkle);
+	}
+
+	.rail-search-field:active {
+		background: rgb(255 253 250 / 0.1);
 	}
 
 	.rail-search-field:focus-visible .rail-search-icon,
@@ -4731,32 +4758,59 @@
 		}
 
 		.rail-item:hover:not(:disabled) {
-			background: rgb(255 253 250 / 0.06);
-			color: var(--color-paper);
+			background: var(--rail-hover);
+			color: var(--rail-text-strong);
 		}
 
-		.rail-item:hover:not(:disabled) .rail-icon {
-			color: var(--color-paper);
+		.rail-item:hover:not(:disabled) .rail-label {
+			color: var(--rail-text-strong);
+		}
+
+		.rail-item:hover:not(:disabled):not(.is-open) .rail-icon {
+			color: rgb(255 253 250 / 0.82);
+		}
+
+		.rail-item:hover:not(:disabled) .rail-value {
+			color: rgb(255 253 250 / 0.68);
+		}
+
+		.rail-item.is-set:hover:not(:disabled) .rail-value {
+			color: #c5cdff;
 		}
 
 		.rail-item:hover:not(:disabled) .rail-trailing {
-			color: #bdbdbd;
-			opacity: 1;
+			opacity: 0.7;
+			transform: translateX(0);
+			color: rgb(255 253 250 / 0.55);
 		}
 
-		.rail .overview-notes:hover {
-			background: transparent;
-			color: var(--color-paper);
+		.rail-item.is-open:hover:not(:disabled) .rail-trailing {
+			opacity: 1;
+			color: var(--rail-periwinkle-soft);
+		}
+
+		.rail-item:active:not(:disabled) {
+			background: var(--rail-press);
+		}
+
+		.overview-notes:hover {
+			background: var(--rail-hover);
+			color: var(--rail-text-strong);
+		}
+
+		.overview-notes:hover :global(svg:last-child) {
+			opacity: 1;
+			transform: translateX(2px);
 		}
 
 		.rail-search-field:hover {
-			border-color: transparent;
-			background: rgb(255 253 250 / 0.09);
+			background: rgb(255 253 250 / 0.08);
+			box-shadow: inset 0 0 0 1px rgb(255 253 250 / 0.06);
 		}
 
 		.rail-search-field:hover .rail-search-icon,
 		.rail-search-field:hover .rail-search-label {
-			color: var(--color-paper);
+			color: var(--rail-text-strong);
 		}
 
 		.rail-panel-toggle:hover:not(:disabled) {
