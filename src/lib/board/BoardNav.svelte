@@ -3269,7 +3269,7 @@
 		gap: 8px;
 		min-height: 0;
 		margin: 0;
-		padding: 10px var(--rail-row-px) 8px;
+		padding: 11px var(--rail-row-px) 9px;
 		overflow: hidden;
 		border-top: 1px solid var(--color-line);
 		opacity: 1;
@@ -3282,7 +3282,7 @@
 	.overview-grid {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
-		gap: 8px 16px;
+		gap: 7px 16px;
 		margin: 0;
 	}
 
@@ -3306,7 +3306,7 @@
 		margin: 0;
 		color: var(--color-ink);
 		font-family: var(--font-mono);
-		font-size: 12px;
+		font-size: 12.5px;
 		font-variant-numeric: tabular-nums;
 		font-weight: 500;
 		letter-spacing: -0.03em;
@@ -3318,8 +3318,8 @@
 		align-items: center;
 		gap: 6px;
 		min-height: 24px;
-		margin: 0;
-		padding: 0;
+		margin: 0 -4px;
+		padding: 0 4px;
 		border: 0;
 		border-radius: 6px;
 		background: transparent;
@@ -3329,7 +3329,9 @@
 		font-weight: 500;
 		text-align: left;
 		cursor: pointer;
-		transition: color 120ms ease;
+		transition:
+			color 120ms ease,
+			background-color 120ms ease;
 	}
 
 	.overview-notes.is-warning {
@@ -3339,6 +3341,9 @@
 	.overview-notes :global(svg:last-child) {
 		margin-left: auto;
 		opacity: 0.55;
+		transition:
+			opacity 130ms ease,
+			transform 150ms var(--rail-out);
 	}
 
 	.overview-notes:focus-visible {
@@ -3438,7 +3443,7 @@
 		background: var(--color-chip);
 		color: var(--color-quiet);
 		font-family: var(--font-mono);
-		font-size: 9px;
+		font-size: 9.5px;
 		line-height: 1;
 		letter-spacing: -0.01em;
 		white-space: nowrap;
@@ -3451,16 +3456,16 @@
 		gap: 1px;
 	}
 
+	/* Section labels sit on the icon column, not the hover box edge. */
 	.rail-section {
 		display: block;
-		margin: 12px 0 4px;
-		padding: 12px var(--rail-row-px) 0;
-		border-top: 1px solid var(--color-line);
+		margin: 14px 0 5px;
+		padding: 0 var(--rail-row-px);
 		color: var(--color-quiet);
 		font-family: var(--font-sans);
 		font-size: 10px;
 		font-weight: 600;
-		letter-spacing: 0.08em;
+		letter-spacing: 0.09em;
 		line-height: 1.2;
 		text-transform: uppercase;
 	}
@@ -4301,8 +4306,7 @@
 		}
 
 		.rail-section {
-			margin-top: 10px;
-			padding-top: 9px;
+			margin-top: 12px;
 		}
 	}
 
