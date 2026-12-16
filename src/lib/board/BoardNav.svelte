@@ -2195,6 +2195,7 @@
 						type="button"
 						class="rail-item"
 						class:is-open={menu === 'scope'}
+						class:is-set={scope === 'all'}
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'scope'}
 						aria-label={`Issues shown: ${scopeValue}. Change scope`}
@@ -2214,6 +2215,7 @@
 						type="button"
 						class="rail-item"
 						class:is-open={menu === 'milestone'}
+						class:is-set={milestones.length > 0}
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'milestone'}
 						aria-label={`Milestone: ${milestoneValue}. Change milestone filter`}
@@ -2233,6 +2235,7 @@
 						type="button"
 						class="rail-item"
 						class:is-open={menu === 'iteration'}
+						class:is-set={iterations.length > 0}
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'iteration'}
 						aria-label={`Iteration: ${iterationValue}. Change iteration filter`}
@@ -2252,6 +2255,7 @@
 						type="button"
 						class="rail-item"
 						class:is-open={menu === 'assignee'}
+						class:is-set={assignees.length > 0}
 						aria-haspopup="dialog"
 						aria-expanded={menu === 'assignee'}
 						aria-label={`Assignee: ${assigneeValue}. Change assignee filter`}
@@ -2270,6 +2274,7 @@
 					<button
 						type="button"
 						class="rail-item"
+						class:is-set={hasOpenPR}
 						aria-pressed={hasOpenPR}
 						aria-label={`Only issues with open pull requests: ${hasOpenPR ? 'on' : 'off'}`}
 						title={railHint ? `Pull requests · ${hasOpenPR ? 'Only open' : 'Any'}` : undefined}
@@ -2280,7 +2285,6 @@
 							<span class="rail-dot" class:is-on={hasOpenPR}></span>
 						</span>
 						<span class="rail-label">Pull requests</span>
-						<span class="rail-value">{hasOpenPR ? 'Only open' : 'Any'}</span>
 						<span class="rail-switch" class:is-on={hasOpenPR} aria-hidden="true">
 							<span></span>
 						</span>
@@ -3511,6 +3515,10 @@
 		letter-spacing: -0.01em;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.rail-item.is-set .rail-value {
+		color: #aeb8ff;
 	}
 
 	.rail-trailing {
