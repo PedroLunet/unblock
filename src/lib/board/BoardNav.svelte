@@ -937,6 +937,15 @@
 		suppressBubbleTimer = null;
 	}
 
+	function suppressNextBubbleClick(): void {
+		suppressBubbleClick = true;
+		clearSuppressBubble();
+		suppressBubbleTimer = setTimeout(() => {
+			suppressBubbleClick = false;
+			suppressBubbleTimer = null;
+		}, 320);
+	}
+
 	function setDragTransform(x: number, y: number): void {
 		const rail = railEl;
 		if (!rail) return;
@@ -1232,6 +1241,10 @@
 		if (!rail) return;
 		closeMenu(false);
 		if (mode !== 'bubble') event.preventDefault();
+		else {
+			suppressBubbleClick = false;
+			clearSuppressBubble();
+		}
 		prepareDockPreview();
 		setDockArmed(false);
 		const wasAnimating = floatSpringFrame !== null;
@@ -1278,14 +1291,6 @@
 		const dy = event.clientY - drag.startClientY;
 		if (!drag.moved && Math.hypot(dx, dy) > 3) {
 			drag.moved = true;
-			if (drag.mode === 'bubble') {
-				suppressBubbleClick = true;
-				clearSuppressBubble();
-				suppressBubbleTimer = setTimeout(() => {
-					suppressBubbleClick = false;
-					suppressBubbleTimer = null;
-				}, 320);
-			}
 		}
 		const rawX = drag.originX + dx;
 		const rawY = drag.originY + dy;
@@ -1397,6 +1402,9 @@
 	function finishFloatDrag(commitVelocity: boolean): void {
 		const drag = floatDrag;
 		if (!drag) return;
+		if (drag.mode === 'bubble' && drag.moved && commitVelocity) {
+			suppressNextBubbleClick();
+		}
 		const dockHere = commitVelocity && dockArmed && railFloating;
 		const samples = drag.samples;
 		detachFloatDrag(drag, dockHere);
