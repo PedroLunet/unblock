@@ -2782,9 +2782,9 @@
 		--rail-out: cubic-bezier(0.23, 1, 0.32, 1);
 		/* Shared geometry knobs keep rows, headers and hairlines in column. */
 		--rail-pad-x: 12px;
-		--rail-row-px: 8px;
-		--rail-row-h: 36px;
-		--rail-row-gap: 9px;
+		--rail-row-px: 10.5px;
+		--rail-row-h: 34px;
+		--rail-row-gap: 10px;
 		--rail-icon-box: 18px;
 		--rail-radius: 8px;
 	}
@@ -3152,9 +3152,9 @@
 	.rail-brand {
 		display: flex;
 		align-items: center;
-		gap: 7px;
+		gap: 9px;
 		height: 38px;
-		padding: 0 var(--rail-row-px);
+		padding: 0 var(--rail-row-px) 0 calc(var(--rail-row-px) - 1px);
 		overflow: clip;
 		border-radius: var(--rail-radius);
 		color: var(--color-ink);
@@ -3187,7 +3187,7 @@
 		display: flex;
 		align-items: center;
 		gap: var(--rail-row-gap);
-		height: 32px;
+		height: 34px;
 		padding: 0 var(--rail-row-px);
 		overflow: clip;
 		border-radius: var(--rail-radius);
@@ -3312,7 +3312,7 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		min-width: 0;
-		margin: 2px 0 0;
+		margin: 4px 0 0;
 	}
 
 	.rail-search .rail-search-trigger {
@@ -3332,16 +3332,16 @@
 		display: flex;
 		grid-area: 1 / 1;
 		align-items: center;
-		gap: 8px;
+		gap: var(--rail-row-gap);
 		box-sizing: border-box;
 		width: 100%;
 		min-width: 0;
 		height: var(--rail-row-h);
 		margin: 0;
-		padding: 0 10px;
+		padding: 0 calc(var(--rail-row-px) - 1px);
 		overflow: clip;
 		border: 1px solid var(--color-line);
-		border-radius: 8px;
+		border-radius: 9px;
 		background: var(--color-canvas);
 		color: var(--color-quiet);
 		font-family: inherit;
@@ -3373,6 +3373,8 @@
 		display: grid;
 		flex: none;
 		place-items: center;
+		width: var(--rail-icon-box);
+		height: var(--rail-icon-box);
 		color: var(--color-quiet);
 		transition: color 130ms ease;
 	}
@@ -3640,14 +3642,14 @@
 		display: flex;
 		flex: none;
 		flex-direction: column;
-		gap: 2px;
+		gap: 1px;
 		margin: 0;
-		padding: 8px var(--rail-pad-x);
+		padding: 8px var(--rail-pad-x) 10px;
 		border-top: 1px solid var(--color-line);
 	}
 
 	.rail-foot .rail-item {
-		height: 38px;
+		height: var(--rail-row-h);
 	}
 
 	.rail-avatar {
