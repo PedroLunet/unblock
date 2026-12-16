@@ -2388,7 +2388,7 @@
 
 		<button
 			type="button"
-			class="rail-item rail-float-toggle"
+			class="rail-item rail-utility rail-float-toggle"
 			aria-label={dockLabel}
 			aria-keyshortcuts={dockKeyShortcuts}
 			title={dockHint}
@@ -2402,7 +2402,7 @@
 
 		<button
 			type="button"
-			class="rail-item rail-collapse"
+			class="rail-item rail-utility rail-collapse"
 			aria-controls="board-controls-panel"
 			aria-expanded={!railCollapsed}
 			aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -3687,13 +3687,32 @@
 	}
 
 	.rail-foot {
+		position: relative;
 		display: flex;
 		flex: none;
 		flex-direction: column;
 		gap: 1px;
 		margin: 0;
 		padding: 8px var(--rail-pad-x) 10px;
-		border-top: 1px solid var(--color-line);
+	}
+
+	.rail-foot::before {
+		content: '';
+		position: absolute;
+		top: 0;
+		right: var(--rail-pad-x);
+		left: var(--rail-pad-x);
+		height: 1px;
+		background: var(--color-line);
+		transition:
+			left 180ms var(--rail-ease),
+			right 180ms var(--rail-ease);
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		:global(html:not(.rail-collapsed)) .rail-foot::before {
+			transition-duration: 260ms;
+		}
 	}
 
 	.rail-foot .rail-item {
@@ -4379,6 +4398,10 @@
 			gap: 0;
 		}
 
+		.rail-foot::before {
+			display: none;
+		}
+
 		.rail-account {
 			display: none;
 		}
@@ -4637,6 +4660,14 @@
 		color: rgb(255 253 250 / 0.72);
 	}
 
+	.rail-utility .rail-label {
+		color: rgb(255 253 250 / 0.68);
+	}
+
+	.rail-utility .rail-icon {
+		color: rgb(255 253 250 / 0.42);
+	}
+
 	.rail-item:focus-visible,
 	.rail-brand:focus-visible,
 	.rail-repo:focus-visible {
@@ -4666,8 +4697,8 @@
 		border-top-color: var(--rail-hairline);
 	}
 
-	.rail-foot {
-		border-top-color: var(--rail-hairline);
+	.rail-foot::before {
+		background: var(--rail-hairline);
 	}
 
 	.rail-avatar {
