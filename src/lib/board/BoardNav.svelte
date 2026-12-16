@@ -3176,6 +3176,13 @@
 		border-radius: var(--rail-radius);
 		color: var(--color-ink);
 		text-decoration: none;
+		transition:
+			background-color 130ms ease,
+			transform 100ms ease-out;
+	}
+
+	.rail-brand:active {
+		transform: scale(0.985);
 	}
 
 	.brand-mark {
@@ -3207,12 +3214,27 @@
 		height: 34px;
 		padding: 0 var(--rail-row-px);
 		overflow: clip;
-		border-radius: var(--rail-radius);
+		border-radius: 9px;
+		background: var(--rail-surface);
+		box-shadow: inset 0 0 0 1px rgb(255 253 250 / 0.065);
 		color: var(--color-muted);
 		text-decoration: none;
 		transition:
 			background-color 130ms ease,
-			color 130ms ease;
+			box-shadow 130ms ease,
+			color 130ms ease,
+			transform 100ms ease-out;
+	}
+
+	.rail-repo:active {
+		transform: scale(0.99);
+	}
+
+	.rail-repo .rail-trailing {
+		opacity: 0.6;
+		transition:
+			opacity 130ms ease,
+			transform 150ms var(--rail-out);
 	}
 
 	.repo-name {
@@ -4335,6 +4357,9 @@
 			min-width: 0;
 			height: 44px;
 			padding: 0 6px;
+			background: transparent;
+			box-shadow: none;
+			color: rgb(255 253 250 / 0.72);
 		}
 
 		.rail-repo .rail-trailing {
@@ -4647,17 +4672,27 @@
 	}
 
 	@media (hover: hover) and (pointer: fine) {
-		.rail-repo:hover {
-			background: rgb(255 253 250 / 0.06);
-			color: var(--color-paper);
-		}
-
-		.rail-repo:hover .rail-icon {
-			color: var(--color-paper);
+		.rail-brand:hover {
+			background: var(--rail-hover);
 		}
 
 		.rail-brand:hover .brand-title {
-			color: var(--color-paper);
+			color: var(--rail-text-strong);
+		}
+
+		.rail-repo:hover {
+			background: var(--rail-surface-hover);
+			box-shadow: inset 0 0 0 1px rgb(255 253 250 / 0.1);
+			color: var(--rail-text-strong);
+		}
+
+		.rail-repo:hover .rail-icon {
+			color: var(--rail-text-strong);
+		}
+
+		.rail-repo:hover .rail-trailing {
+			opacity: 1;
+			transform: translate(1px, -1px);
 		}
 
 		.rail-item:hover:not(:disabled) {
