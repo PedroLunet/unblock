@@ -2124,38 +2124,40 @@
 			<div class="rail-sections-inner">
 				<div class="rail-overview-wrap" inert={railCollapsed}>
 					<div class="rail-overview" role="region" aria-label="Board summary">
-						<dl class="overview-grid">
-							<div class="overview-stat" title="Issues">
-								<dt>Issues</dt>
-								<dd>{counts?.issues ?? '—'}</dd>
-							</div>
-							<div class="overview-stat" title="Dependencies">
-								<dt>Dependencies</dt>
-								<dd>{counts?.edges ?? '—'}</dd>
-							</div>
-							<div class="overview-stat" title="Chains">
-								<dt>Chains</dt>
-								<dd>{counts?.chains ?? '—'}</dd>
-							</div>
-							<div class="overview-stat" title="Independent">
-								<dt>Independent</dt>
-								<dd>{counts?.independent ?? '—'}</dd>
-							</div>
-						</dl>
-						<button
-							type="button"
-							class="overview-notes"
-							class:is-warning={warnings.length > 0}
-							aria-haspopup="dialog"
-							aria-expanded={menu === 'stats'}
-							aria-label={notesValue}
-							title={floatCondensed ? notesValue : undefined}
-							onclick={(event) => toggleMenu('stats', event.currentTarget)}
-						>
-							<Icon name={warnings.length > 0 ? 'alert' : 'info'} size={12} />
-							<span class="overview-notes-label">{notesValue}</span>
-							<Icon name="chevron-right" size={12} class="overview-notes-chevron" />
-						</button>
+						<div class="rail-overview-inner">
+							<dl class="overview-grid">
+								<div class="overview-stat" title="Issues">
+									<dt>Issues</dt>
+									<dd>{counts?.issues ?? '—'}</dd>
+								</div>
+								<div class="overview-stat" title="Dependencies">
+									<dt>Dependencies</dt>
+									<dd>{counts?.edges ?? '—'}</dd>
+								</div>
+								<div class="overview-stat" title="Chains">
+									<dt>Chains</dt>
+									<dd>{counts?.chains ?? '—'}</dd>
+								</div>
+								<div class="overview-stat" title="Independent">
+									<dt>Independent</dt>
+									<dd>{counts?.independent ?? '—'}</dd>
+								</div>
+							</dl>
+							<button
+								type="button"
+								class="overview-notes"
+								class:is-warning={warnings.length > 0}
+								aria-haspopup="dialog"
+								aria-expanded={menu === 'stats'}
+								aria-label={notesValue}
+								title={floatCondensed ? notesValue : undefined}
+								onclick={(event) => toggleMenu('stats', event.currentTarget)}
+							>
+								<Icon name={warnings.length > 0 ? 'alert' : 'info'} size={12} />
+								<span class="overview-notes-label">{notesValue}</span>
+								<Icon name="chevron-right" size={12} class="overview-notes-chevron" />
+							</button>
+						</div>
 					</div>
 				</div>
 
@@ -2189,7 +2191,11 @@
 				</div>
 
 				<div class="rail-group">
-					<h2 class="rail-section">Filters</h2>
+					<div class="rail-section-wrap">
+						<div class="rail-section-inner">
+							<h2 class="rail-section">Filters</h2>
+						</div>
+					</div>
 
 					<button
 						type="button"
@@ -2784,7 +2790,8 @@
 	.rail-dock-preview {
 		--rail-ease: cubic-bezier(0.32, 0.72, 0, 1);
 		--rail-out: cubic-bezier(0.23, 1, 0.32, 1);
-		/* Shared geometry knobs keep rows, headers and hairlines in column. */
+		/* One rhythm: every row, header and hairline derives its alignment
+		   from these knobs so the rail never drifts out of column. */
 		--rail-pad-x: 12px;
 		--rail-row-px: 10.5px;
 		--rail-row-h: 34px;
@@ -3264,19 +3271,21 @@
 	}
 
 	.rail-overview {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
 		min-height: 0;
-		margin: 0;
-		padding: 11px var(--rail-row-px) 9px;
 		overflow: hidden;
-		border-top: 1px solid var(--color-line);
 		opacity: 1;
 		visibility: visible;
 		transition:
 			opacity 110ms var(--rail-out) 70ms,
 			visibility 0s linear 0s;
+	}
+
+	.rail-overview-inner {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 11px var(--rail-row-px) 9px;
+		border-top: 1px solid var(--color-line);
 	}
 
 	.overview-grid {
@@ -3454,13 +3463,45 @@
 		flex: none;
 		flex-direction: column;
 		gap: 1px;
+		margin-top: 0;
+		padding-top: 0;
+		border-top: 1px solid transparent;
+		transition:
+			margin-top 180ms var(--rail-ease),
+			padding-top 180ms var(--rail-ease),
+			border-color 180ms ease;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		:global(html:not(.rail-collapsed)) .rail-group {
+			transition-duration: 260ms;
+		}
+	}
+
+	.rail-section-wrap {
+		display: grid;
+		flex: none;
+		grid-template-rows: 1fr;
+		overflow: hidden;
+		transition: grid-template-rows 180ms var(--rail-ease);
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		:global(html:not(.rail-collapsed)) .rail-section-wrap {
+			transition-duration: 260ms;
+		}
+	}
+
+	.rail-section-inner {
+		min-height: 0;
+		overflow: hidden;
 	}
 
 	/* Section labels sit on the icon column, not the hover box edge. */
 	.rail-section {
 		display: block;
-		margin: 14px 0 5px;
-		padding: 0 var(--rail-row-px);
+		margin: 0;
+		padding: 14px var(--rail-row-px) 5px;
 		color: var(--color-quiet);
 		font-family: var(--font-sans);
 		font-size: 10px;
@@ -3741,6 +3782,7 @@
 		flex: none;
 		width: 22px;
 		height: 22px;
+		margin: 0 -2px;
 		border-radius: 50%;
 		background: var(--color-warm);
 		object-fit: cover;
@@ -4337,13 +4379,13 @@
 			height: 34px;
 		}
 
-		.rail-overview {
+		.rail-overview-inner {
 			padding-top: 9px;
 			padding-bottom: 5px;
 		}
 
 		.rail-section {
-			margin-top: 12px;
+			padding-top: 12px;
 		}
 	}
 
@@ -4467,7 +4509,7 @@
 			scrollbar-color: var(--color-warm) transparent;
 		}
 
-		.rail-overview {
+		.rail-overview-inner {
 			margin-top: 4px;
 			padding-top: 10px;
 		}
@@ -4484,7 +4526,7 @@
 		}
 
 		.rail-section {
-			margin-top: 10px;
+			padding-top: 10px;
 		}
 	}
 
@@ -4505,6 +4547,9 @@
 	@media (prefers-reduced-motion: reduce) {
 		.rail,
 		.rail-item,
+		.rail-brand,
+		.rail-repo,
+		.rail-repo .rail-trailing,
 		.rail-icon,
 		.rail-trailing,
 		.rail-switch,
@@ -4513,6 +4558,9 @@
 		.rail-search-field,
 		.rail-search-trigger,
 		.rail-section,
+		.rail-section-wrap,
+		.rail-group,
+		.rail-foot::before,
 		.rail-sections,
 		.rail-overview-wrap,
 		.rail-overview,
@@ -4527,8 +4575,20 @@
 		.menu-check,
 		.menu-check::after,
 		.sheet-clear,
-		.overview-notes {
+		.overview-notes,
+		.overview-notes :global(svg:last-child) {
 			transition-duration: 0ms;
+		}
+
+		.rail-item:active:not(:disabled),
+		.rail-brand:active,
+		.rail-repo:active {
+			transform: none;
+		}
+
+		.rail-repo:hover .rail-trailing,
+		.overview-notes:hover :global(svg:last-child) {
+			transform: none;
 		}
 
 		.menu-close:active,
@@ -4602,7 +4662,7 @@
 		color: rgb(255 253 250 / 0.42);
 	}
 
-	.rail-overview {
+	.rail-overview-inner {
 		border-top-color: var(--rail-hairline);
 	}
 
@@ -5000,34 +5060,39 @@
 
 	@media (min-width: 768px) and (min-height: 541px) {
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-main {
-			padding: 10px 10px 6px;
+			padding: 12px 10px 8px;
 		}
 
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-foot {
-			padding: 8px 10px;
+			padding: 8px 10px 10px;
 		}
 
-		:global(html.rail-collapsed:not(.rail-floating)) .rail-head {
-			padding-bottom: 6px;
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-foot::before {
+			right: 10px;
+			left: 10px;
 		}
 
-		:global(html.rail-collapsed:not(.rail-floating)) .rail-brand,
-		:global(html.rail-collapsed:not(.rail-floating)) .rail-repo {
-			padding-right: 0;
-			padding-left: 12px;
-		}
-
+		/* Keep every icon on the expanded icon column through the transition:
+		   the row padding changes by the same 2px the main padding loses, so
+		   only the rail's width and the copy animate — nothing hops or
+		   slides across the fading labels. */
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-brand {
-			height: 40px;
+			padding: 0 0 0 11.5px;
 		}
 
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-repo {
-			height: 36px;
+			padding: 0 0 0 12.5px;
+			background: transparent;
+			box-shadow: none;
+			color: rgb(255 253 250 / 0.55);
+		}
+
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-item {
+			padding: 0 0 0 12.5px;
 		}
 
 		:global(html.rail-collapsed:not(.rail-floating)) .brand-title,
 		:global(html.rail-collapsed:not(.rail-floating)) .repo-name,
-		:global(html.rail-collapsed:not(.rail-floating)) .rail-section,
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-label,
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-value,
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-trailing,
@@ -5040,9 +5105,6 @@
 		}
 
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-overview {
-			padding-top: 0;
-			padding-bottom: 0;
-			border-top-width: 0;
 			opacity: 0;
 			visibility: hidden;
 			transition:
@@ -5059,6 +5121,10 @@
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-switch {
 			opacity: 0;
 			transform: translateX(-4px);
+		}
+
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-section-wrap {
+			grid-template-rows: 0fr;
 		}
 
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-search .rail-search-trigger {
@@ -5081,29 +5147,10 @@
 				visibility 0s linear 110ms;
 		}
 
-		:global(html.rail-collapsed:not(.rail-floating)) .rail-item {
-			padding-right: 0;
-			padding-left: 12px;
-		}
-
-		:global(html.rail-collapsed:not(.rail-floating)) .rail-account {
-			padding-left: 10px;
-		}
-
-		:global(html.rail-collapsed:not(.rail-floating)) .rail-icon {
-			width: 20px;
-			height: 20px;
-		}
-
-		:global(html.rail-collapsed:not(.rail-floating)) .rail-account .rail-icon {
-			width: 24px;
-			height: 24px;
-		}
-
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-group {
 			margin-top: 8px;
 			padding-top: 8px;
-			border-top: 1px solid rgb(255 253 250 / 0.09);
+			border-top-color: var(--rail-hairline);
 		}
 
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-actions {
@@ -5121,10 +5168,17 @@
 		:global(html.rail-collapsed:not(.rail-floating)) .rail-notes.is-warning .rail-icon {
 			color: #ff9d7e;
 		}
+	}
 
-		:global(html.rail-collapsed:not(.rail-floating)) .rail-avatar {
-			width: 24px;
-			height: 24px;
+	@media (min-width: 768px) and (min-height: 541px) and (hover: hover) and (pointer: fine) {
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-brand:hover,
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-repo:hover {
+			background: var(--rail-hover);
+			box-shadow: none;
+		}
+
+		:global(html.rail-collapsed:not(.rail-floating)) .rail-repo:hover .rail-icon {
+			color: var(--rail-text-strong);
 		}
 	}
 
@@ -5188,7 +5242,7 @@
 		display: none;
 	}
 
-	.rail.is-compact .rail-overview {
+	.rail.is-compact .rail-overview-inner {
 		flex-direction: row;
 		align-items: center;
 		gap: 6px;
@@ -5298,9 +5352,6 @@
 	}
 
 	.rail.is-dense .rail-overview {
-		padding-top: 0;
-		padding-bottom: 0;
-		border-top-width: 0;
 		opacity: 0;
 		visibility: hidden;
 		transition:
@@ -5369,6 +5420,9 @@
 		.rail-resize-top::after,
 		.rail-dock-preview,
 		:global(.rail-dock-ghost),
+		.rail-section-wrap,
+		.rail-group,
+		.rail-foot::before,
 		.rail-overview,
 		.rail-actions .rail-notes,
 		.rail-search .rail-search-trigger,
