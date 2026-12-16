@@ -3722,6 +3722,23 @@
 		}
 	}
 
+	/* Docked expansion: let the column open first, then return the copy so
+	   the labels arrive with the width instead of ahead of it. Collapsing
+	   stays immediate. */
+	@media (min-width: 768px) and (min-height: 541px) and (prefers-reduced-motion: no-preference) {
+		:global(html:not(.rail-collapsed):not(.rail-floating)) .brand-title,
+		:global(html:not(.rail-collapsed):not(.rail-floating)) .repo-name,
+		:global(html:not(.rail-collapsed):not(.rail-floating)) .rail-label,
+		:global(html:not(.rail-collapsed):not(.rail-floating)) .rail-value,
+		:global(html:not(.rail-collapsed):not(.rail-floating)) .rail-section {
+			transition-delay: 70ms, 70ms, 0ms;
+		}
+
+		:global(html:not(.rail-collapsed):not(.rail-floating)) .rail-switch {
+			transition-delay: 0ms, 70ms, 70ms, 0ms;
+		}
+	}
+
 	.rail-actions {
 		flex: none;
 		margin: 12px 0 0;
@@ -5239,6 +5256,11 @@
 
 	.rail.is-compact .rail-repo .repo-name,
 	.rail.is-compact .rail-repo .rail-trailing {
+		display: none;
+	}
+
+	.rail.is-compact .rail-trailing,
+	.rail.is-dense .rail-trailing {
 		display: none;
 	}
 
