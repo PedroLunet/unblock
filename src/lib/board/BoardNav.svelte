@@ -2791,6 +2791,19 @@
 		--rail-row-gap: 10px;
 		--rail-icon-box: 18px;
 		--rail-radius: 8px;
+		--rail-hairline: rgb(255 253 250 / 0.075);
+		--rail-surface: rgb(255 253 250 / 0.035);
+		--rail-surface-hover: rgb(255 253 250 / 0.06);
+		--rail-hover: rgb(255 253 250 / 0.05);
+		--rail-active: rgb(255 253 250 / 0.08);
+		--rail-press: rgb(255 253 250 / 0.11);
+		--rail-text: rgb(255 253 250 / 0.86);
+		--rail-text-strong: #fffdfa;
+		--rail-muted: rgb(255 253 250 / 0.5);
+		--rail-quiet: rgb(255 253 250 / 0.46);
+		--rail-icon: rgb(255 253 250 / 0.52);
+		--rail-periwinkle: #aab5ff;
+		--rail-periwinkle-soft: #b9c3ff;
 	}
 
 	.rail {
@@ -4472,7 +4485,7 @@
 	/* ------------------------------------------------------------------ */
 
 	.rail {
-		border-right-color: rgb(255 253 250 / 0.09);
+		border-right-color: rgb(255 253 250 / 0.08);
 		background: #0b0b0b;
 		color: var(--color-paper);
 		color-scheme: dark;
@@ -4480,50 +4493,59 @@
 
 	.rail-main,
 	.rail-sections-inner {
-		scrollbar-color: rgb(255 253 250 / 0.2) transparent;
+		scrollbar-color: rgb(255 253 250 / 0.16) transparent;
 	}
 
 	.brand-mark img {
 		filter: brightness(0) invert(1);
 	}
 
-	.brand-title,
+	.brand-title {
+		color: var(--rail-text-strong);
+	}
+
 	.rail-label {
-		color: var(--color-paper);
+		color: var(--rail-text);
 	}
 
 	.rail-repo {
-		color: #8f8f8f;
+		color: rgb(255 253 250 / 0.72);
 	}
 
-	.rail-icon,
+	.rail-icon {
+		color: var(--rail-icon);
+	}
+
 	.rail-repo .rail-icon {
-		color: #8f8f8f;
+		color: rgb(255 253 250 / 0.55);
 	}
 
 	.rail-value {
-		color: #8f8f8f;
+		color: var(--rail-muted);
 	}
 
 	.rail-trailing {
-		color: #6e6e6e;
-		opacity: 0.8;
+		color: rgb(255 253 250 / 0.42);
+	}
+
+	.rail-repo .rail-trailing {
+		color: rgb(255 253 250 / 0.42);
 	}
 
 	.rail-overview {
-		border-top-color: rgb(255 253 250 / 0.09);
+		border-top-color: var(--rail-hairline);
 	}
 
 	.overview-stat dt {
-		color: #8f8f8f;
+		color: var(--rail-muted);
 	}
 
 	.overview-stat dd {
-		color: var(--color-paper);
+		color: var(--rail-text-strong);
 	}
 
 	.rail .overview-notes {
-		color: #8f8f8f;
+		color: var(--rail-muted);
 	}
 
 	.rail .overview-notes.is-warning {
@@ -4532,64 +4554,69 @@
 
 	.rail-search-field {
 		border-color: transparent;
-		background: rgb(255 253 250 / 0.06);
+		background: rgb(255 253 250 / 0.055);
+		box-shadow: inset 0 0 0 1px rgb(255 253 250 / 0.035);
 	}
 
 	.rail-search-field:focus-visible {
-		outline-color: #aab5ff;
+		outline-color: var(--rail-periwinkle);
 	}
 
 	.rail-search-field:focus-visible .rail-search-icon,
 	.rail-search-field:focus-visible .rail-search-label {
-		color: var(--color-paper);
+		color: var(--rail-text-strong);
 	}
 
 	.rail-search-icon {
-		color: #8f8f8f;
+		color: var(--rail-muted);
 	}
 
 	.rail-search-label {
-		color: #8f8f8f;
+		color: var(--rail-muted);
 	}
 
 	.rail-search-kbd {
-		border-color: rgb(255 253 250 / 0.14);
-		background: rgb(255 253 250 / 0.06);
-		color: #8f8f8f;
+		border-color: rgb(255 253 250 / 0.09);
+		background: rgb(255 253 250 / 0.055);
+		color: rgb(255 253 250 / 0.52);
 	}
 
 	.rail-section {
-		border-top-color: rgb(255 253 250 / 0.09);
-		color: #8f8f8f;
+		color: var(--rail-quiet);
 	}
 
 	.rail-item {
-		color: #b8b8b8;
+		color: var(--rail-text);
 	}
 
 	.rail-item.is-busy .rail-icon {
-		color: #b9c3ff;
+		color: var(--rail-periwinkle-soft);
 	}
 
 	.rail-item.is-open {
-		background: rgb(255 253 250 / 0.08);
-		color: var(--color-paper);
+		background: var(--rail-active);
+		color: var(--rail-text-strong);
 	}
 
-	.rail-item.is-open .rail-icon {
-		color: #b9c3ff;
+	.rail-item.is-open .rail-icon,
+	.rail-item.is-open .rail-label,
+	.rail-item.is-open .rail-trailing {
+		color: var(--rail-periwinkle-soft);
+	}
+
+	.rail-item.is-open .rail-value {
+		color: rgb(255 253 250 / 0.72);
 	}
 
 	.rail-item:focus-visible,
 	.rail-brand:focus-visible,
 	.rail-repo:focus-visible {
-		outline-color: #aab5ff;
+		outline-color: var(--rail-periwinkle);
 	}
 
 	.rail-brand:focus-visible,
 	.rail-repo:focus-visible {
-		border-radius: 6px;
-		outline: 2px solid #aab5ff;
+		outline: 2px solid var(--rail-periwinkle);
 		outline-offset: 2px;
 	}
 
@@ -4598,8 +4625,8 @@
 	}
 
 	.rail-switch {
-		background: rgb(255 253 250 / 0.14);
-		box-shadow: inset 0 0 0 1px rgb(255 253 250 / 0.16);
+		background: rgb(255 253 250 / 0.1);
+		box-shadow: inset 0 0 0 1px rgb(255 253 250 / 0.14);
 	}
 
 	.rail-switch > span {
@@ -4607,11 +4634,11 @@
 	}
 
 	.rail-actions {
-		border-top-color: rgb(255 253 250 / 0.09);
+		border-top-color: var(--rail-hairline);
 	}
 
 	.rail-foot {
-		border-top-color: rgb(255 253 250 / 0.09);
+		border-top-color: var(--rail-hairline);
 	}
 
 	.rail-avatar {
