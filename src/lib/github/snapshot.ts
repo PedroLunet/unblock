@@ -8,10 +8,13 @@ import type {
 	RepoData
 } from './types';
 
-export const SNAPSHOT_VERSION = 2;
+export const SNAPSHOT_VERSION = 3;
 
 /** What the card chip shows for a linked PR. */
 export type PRDisplayState = LinkedPRState | 'draft';
+
+/** The review-attention ring on the PR chip, if any. */
+export type PRReviewCue = 'changes-requested' | 'review-requested' | null;
 
 /**
  * A compact, body-free copy of one board fetch. It is persisted in localStorage
@@ -43,6 +46,7 @@ export interface SnapshotPullRequest {
 	number: number;
 	title: string;
 	state: PRDisplayState;
+	cue: PRReviewCue;
 }
 
 export interface RepoSnapshot {
@@ -71,6 +75,8 @@ export interface DiffPullRequest {
 	title: string;
 	from: PRDisplayState | null;
 	to: PRDisplayState | null;
+	fromCue: PRReviewCue;
+	toCue: PRReviewCue;
 }
 
 export type IssueUpdateField =
@@ -141,6 +147,16 @@ function linkedPRsFor(data: RepoData): Map<number, LinkedPR> {
 /** Draft open PRs read as "draft" on the card, not just "open". */
 function displayPRState(pr: Pick<LinkedPR, 'state' | 'draft'>): PRDisplayState {
 	return pr.draft === true ? 'draft' : pr.state;
+}
+
+/** Mirrors IssueCard's review cue so snapshot diffs notice ring changes. */
+function displayPRCue(
+	pr: Pick<LinkedPR, 'state' | 'changesRequested' | 'reviewRequested'>
+): PRReviewCue {
+	if (pr.state !== 'open') return null;
+	if (pr.changesRequested === true) return 'changes-requested';
+	if (pr.reviewRequested === true) return 'review-requested';
+	return null;
 }
 
 function issueEdgeKey(from: number, to: number): string {
@@ -214,7 +230,12 @@ export function buildSnapshot(data: RepoData): RepoSnapshot {
 			.map((edge) => ({ from: edge.from, to: edge.to }))
 			.sort((a, b) => a.from - b.from || a.to - b.to),
 		prs: [...linkedPRsFor(data).values()]
-			.map((pr) => ({ number: pr.number, title: pr.title, state: displayPRState(pr) }))
+			.map((pr) => ({
+				number: pr.number,
+				title: pr.title,
+				state: displayPRState(pr),
+				cue: displayPRCue(pr)
+			}))
 			.sort((a, b) => a.number - b.number)
 	};
 }
@@ -285,15 +306,31 @@ export function diffRepo(previous: RepoSnapshot, next: RepoData): RepoDiff {
 	for (const [number, pr] of nextPRs) {
 		const before = previousPRs.get(number);
 		const state = displayPRState(pr);
+		const cue = displayPRCue(pr);
+		const beforeCue = before?.cue ?? null;
 		if (!before) {
-			newPRs.push({ number, title: pr.title, from: null, to: state });
-		} else if (before.state !== state) {
-			changedPRs.push({ number, title: pr.title, from: before.state, to: state });
+			newPRs.push({ number, title: pr.title, from: null, to: state, fromCue: null, toCue: cue });
+		} else if (before.state !== state || beforeCue !== cue) {
+			changedPRs.push({
+				number,
+				title: pr.title,
+				from: before.state,
+				to: state,
+				fromCue: beforeCue,
+				toCue: cue
+			});
 		}
 	}
 	for (const [number, pr] of previousPRs) {
 		if (!nextPRs.has(number)) {
-			removedPRs.push({ number, title: pr.title, from: pr.state, to: null });
+			removedPRs.push({
+				number,
+				title: pr.title,
+				from: pr.state,
+				to: null,
+				fromCue: pr.cue ?? null,
+				toCue: null
+			});
 		}
 	}
 

@@ -53,11 +53,15 @@
 			: `${checkDateFormatter.format(date)}, ${checkTimeFormatter.format(date)}`;
 	}
 
+	function formatPRState(state: DiffPullRequest['to'], cue: DiffPullRequest['toCue']): string {
+		if (!state) return 'none';
+		return cue ? `${state}, ${cue.replace('-', ' ')}` : state;
+	}
+
 	function prStateLabel(pr: DiffPullRequest): string {
-		if (pr.from === null && pr.to === 'open') return 'linked (open)';
-		if (pr.from === null) return `linked (${pr.to})`;
+		if (pr.from === null) return `linked (${formatPRState(pr.to, pr.toCue)})`;
 		if (pr.to === null) return 'no longer linked';
-		return `${pr.from} → ${pr.to}`;
+		return `${formatPRState(pr.from, pr.fromCue)} → ${formatPRState(pr.to, pr.toCue)}`;
 	}
 
 	let checkedLabel = $derived(checkedAt ? formatCheckTime(checkedAt) : '');

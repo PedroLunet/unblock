@@ -142,7 +142,12 @@ eq('assignment start with no assignees', assignmentStart([], []), null);
 
 const FIXED_AT = '2026-01-01T00:00:00Z';
 
-function fixturePR(number: number, state: LinkedPR['state'], draft = false): LinkedPR {
+function fixturePR(
+	number: number,
+	state: LinkedPR['state'],
+	draft = false,
+	overrides: Partial<LinkedPR> = {}
+): LinkedPR {
 	return {
 		number,
 		title: `PR ${number}`,
@@ -154,7 +159,8 @@ function fixturePR(number: number, state: LinkedPR['state'], draft = false): Lin
 		author: 'alice',
 		mergedAt: null,
 		mergeStateUnknown: false,
-		crossRepository: false
+		crossRepository: false,
+		...overrides
 	};
 }
 
@@ -283,9 +289,47 @@ eq(
 eq('snapshot diff adds edges', diff.addedEdges, [{ from: 1, to: 4 }]);
 eq('snapshot diff removes edges', diff.removedEdges, [{ from: 1, to: 2 }]);
 eq('snapshot diff detects draft -> open', diff.changedPRs, [
-	{ number: 10, title: 'PR 10', from: 'draft', to: 'open' }
+	{
+		number: 10,
+		title: 'PR 10',
+		from: 'draft',
+		to: 'open',
+		fromCue: null,
+		toCue: null
+	}
 ]);
 eq('snapshot diff unchanged data', diffRepo(buildSnapshot(after), after).hasChanges, false);
+
+// A review decision clearing on an otherwise unchanged open PR must still be
+// reported so a refresh rebuilds the card and drops the attention ring.
+const reviewed = fixtureRepo({
+	issues: [
+		fixtureIssue(2, {
+			linkedPRs: [fixturePR(10, 'open', false, { changesRequested: true })]
+		})
+	],
+	prs: { 10: fixturePR(10, 'open', false, { changesRequested: true }) }
+});
+const approved = fixtureRepo({
+	issues: [
+		fixtureIssue(2, {
+			linkedPRs: [fixturePR(10, 'open', false, { changesRequested: false })]
+		})
+	],
+	prs: { 10: fixturePR(10, 'open', false, { changesRequested: false }) }
+});
+const reviewDiff = diffRepo(buildSnapshot(reviewed), approved);
+eq('snapshot diff detects review cue cleared', reviewDiff.changedPRs, [
+	{
+		number: 10,
+		title: 'PR 10',
+		from: 'open',
+		to: 'open',
+		fromCue: 'changes-requested',
+		toCue: null
+	}
+]);
+eq('snapshot diff review cue counts as a change', reviewDiff.hasChanges, true);
 
 // --- project iterations ---
 
