@@ -75,6 +75,8 @@ export interface DiffPullRequest {
 	title: string;
 	from: PRDisplayState | null;
 	to: PRDisplayState | null;
+	fromCue: PRReviewCue;
+	toCue: PRReviewCue;
 }
 
 export type IssueUpdateField =
@@ -304,15 +306,31 @@ export function diffRepo(previous: RepoSnapshot, next: RepoData): RepoDiff {
 	for (const [number, pr] of nextPRs) {
 		const before = previousPRs.get(number);
 		const state = displayPRState(pr);
+		const cue = displayPRCue(pr);
+		const beforeCue = before?.cue ?? null;
 		if (!before) {
-			newPRs.push({ number, title: pr.title, from: null, to: state });
-		} else if (before.state !== state) {
-			changedPRs.push({ number, title: pr.title, from: before.state, to: state });
+			newPRs.push({ number, title: pr.title, from: null, to: state, fromCue: null, toCue: cue });
+		} else if (before.state !== state || beforeCue !== cue) {
+			changedPRs.push({
+				number,
+				title: pr.title,
+				from: before.state,
+				to: state,
+				fromCue: beforeCue,
+				toCue: cue
+			});
 		}
 	}
 	for (const [number, pr] of previousPRs) {
 		if (!nextPRs.has(number)) {
-			removedPRs.push({ number, title: pr.title, from: pr.state, to: null });
+			removedPRs.push({
+				number,
+				title: pr.title,
+				from: pr.state,
+				to: null,
+				fromCue: pr.cue ?? null,
+				toCue: null
+			});
 		}
 	}
 
