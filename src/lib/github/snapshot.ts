@@ -8,7 +8,7 @@ import type {
 	RepoData
 } from './types';
 
-export const SNAPSHOT_VERSION = 2;
+export const SNAPSHOT_VERSION = 3;
 
 /** What the card chip shows for a linked PR. */
 export type PRDisplayState = LinkedPRState | 'draft';

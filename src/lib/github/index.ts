@@ -26,6 +26,7 @@ export {
 } from './assignments';
 export type { AssignmentEvent } from './assignments';
 export { buildSnapshot, diffRepo } from './snapshot';
+export type { PRDisplayState, PRReviewCue } from './snapshot';
 export {
 	iterationKey,
 	iterationRangeLabel,
