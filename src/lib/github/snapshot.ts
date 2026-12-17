@@ -13,6 +13,9 @@ export const SNAPSHOT_VERSION = 2;
 /** What the card chip shows for a linked PR. */
 export type PRDisplayState = LinkedPRState | 'draft';
 
+/** The review-attention ring on the PR chip, if any. */
+export type PRReviewCue = 'changes-requested' | 'review-requested' | null;
+
 /**
  * A compact, body-free copy of one board fetch. It is persisted in localStorage
  * so a refresh can explain what changed without keeping another full payload.
@@ -43,6 +46,7 @@ export interface SnapshotPullRequest {
 	number: number;
 	title: string;
 	state: PRDisplayState;
+	cue: PRReviewCue;
 }
 
 export interface RepoSnapshot {
@@ -143,6 +147,16 @@ function displayPRState(pr: Pick<LinkedPR, 'state' | 'draft'>): PRDisplayState {
 	return pr.draft === true ? 'draft' : pr.state;
 }
 
+/** Mirrors IssueCard's review cue so snapshot diffs notice ring changes. */
+function displayPRCue(
+	pr: Pick<LinkedPR, 'state' | 'changesRequested' | 'reviewRequested'>
+): PRReviewCue {
+	if (pr.state !== 'open') return null;
+	if (pr.changesRequested === true) return 'changes-requested';
+	if (pr.reviewRequested === true) return 'review-requested';
+	return null;
+}
+
 function issueEdgeKey(from: number, to: number): string {
 	return `${from}->${to}`;
 }
@@ -214,7 +228,12 @@ export function buildSnapshot(data: RepoData): RepoSnapshot {
 			.map((edge) => ({ from: edge.from, to: edge.to }))
 			.sort((a, b) => a.from - b.from || a.to - b.to),
 		prs: [...linkedPRsFor(data).values()]
-			.map((pr) => ({ number: pr.number, title: pr.title, state: displayPRState(pr) }))
+			.map((pr) => ({
+				number: pr.number,
+				title: pr.title,
+				state: displayPRState(pr),
+				cue: displayPRCue(pr)
+			}))
 			.sort((a, b) => a.number - b.number)
 	};
 }
