@@ -300,6 +300,37 @@ eq('snapshot diff detects draft -> open', diff.changedPRs, [
 ]);
 eq('snapshot diff unchanged data', diffRepo(buildSnapshot(after), after).hasChanges, false);
 
+// A review decision clearing on an otherwise unchanged open PR must still be
+// reported so a refresh rebuilds the card and drops the attention ring.
+const reviewed = fixtureRepo({
+	issues: [
+		fixtureIssue(2, {
+			linkedPRs: [fixturePR(10, 'open', false, { changesRequested: true })]
+		})
+	],
+	prs: { 10: fixturePR(10, 'open', false, { changesRequested: true }) }
+});
+const approved = fixtureRepo({
+	issues: [
+		fixtureIssue(2, {
+			linkedPRs: [fixturePR(10, 'open', false, { changesRequested: false })]
+		})
+	],
+	prs: { 10: fixturePR(10, 'open', false, { changesRequested: false }) }
+});
+const reviewDiff = diffRepo(buildSnapshot(reviewed), approved);
+eq('snapshot diff detects review cue cleared', reviewDiff.changedPRs, [
+	{
+		number: 10,
+		title: 'PR 10',
+		from: 'open',
+		to: 'open',
+		fromCue: 'changes-requested',
+		toCue: null
+	}
+]);
+eq('snapshot diff review cue counts as a change', reviewDiff.hasChanges, true);
+
 // --- project iterations ---
 
 const iterationA = fixtureIteration();
