@@ -34,50 +34,19 @@ export { addIssueComment, loadIssueComments } from './comments';
 export type { IssueComment, IssueCommentsPage } from './comments';
 export {
 	addIssueToProject,
-	clearProjectBoardCache,
 	clearProjectItemOption,
-	clearProjectListingCache,
-	createIssueInProject,
-	groupFieldForView,
-	loadProjectBoard,
-	loadProjectItems,
-	loadProjectMeta,
-	loadRepoProjects,
-	orderProjectViews,
-	projectFieldById,
-	readProjectSelection,
-	readProjectViewOrder,
+	loadIssueProject,
 	removeProjectItem,
-	setProjectItemOption,
-	withItemOption,
-	withProjectItem,
-	withoutProjectItem,
-	writeProjectBoardCache,
-	writeProjectSelection,
-	writeProjectViewOrder
+	setProjectItemOption
 } from './projects';
 export type {
-	CreatedProjectIssue,
-	ProjectBoard,
-	ProjectDisplayKind,
-	ProjectDisplayValue,
+	IssueProjectState,
 	ProjectField,
-	ProjectFieldDefinition,
 	ProjectFieldOption,
-	ProjectFieldType,
 	ProjectFieldValue,
 	ProjectItemContext,
-	ProjectItemKind,
-	ProjectItemRecord,
-	ProjectItems,
-	ProjectIterationInfo,
-	ProjectListing,
-	ProjectMeta,
 	ProjectOptionColor,
-	ProjectSelection,
-	ProjectSummary,
-	ProjectView,
-	ProjectViewLayout
+	ProjectSummary
 } from './projects';
 export type {
 	DiffEdge,
