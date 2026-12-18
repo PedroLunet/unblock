@@ -12,5 +12,12 @@
 	"preview_urls": true,
 	"vars": {
 		"GITHUB_CLIENT_ID": "Ov23likmeH6vctgjs4PX"
+	},
+	// `wrangler preview` does not inherit vars from the top-level config.
+	// Previews have no OAuth secrets, so sign-in stays unavailable there.
+	"previews": {
+		"vars": {
+			"GITHUB_CLIENT_ID": "Ov23likmeH6vctgjs4PX"
+		}
 	}
 }
