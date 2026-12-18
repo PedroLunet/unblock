@@ -16,6 +16,7 @@
 		IssueUpdate,
 		LinkedPR,
 		ProjectItemContext,
+		ProjectSummary,
 		RepoData
 	} from '#lib/github';
 	import { cleanNext } from '#lib/auth/next.ts';
@@ -37,13 +38,19 @@
 		repo: string;
 		/** Current board URL, used as the post-sign-in destination. */
 		authNext: string;
-		/** Project item context, when the drawer was opened from a board card. */
+		/** Show the project block when the session can read GitHub Projects. */
+		projectVisible?: boolean;
+		/** Project item context for the selected issue, once loaded. */
 		project?: ProjectItemContext | null;
+		projects?: ProjectSummary[];
+		projectLoading?: boolean;
+		projectError?: string | null;
 		canManageProject?: boolean;
 		onclose: () => void;
 		onupdated: (update: IssueUpdate) => void;
 		onprojectfieldchange?: (fieldId: string, optionId: string | null) => Promise<void>;
-		onremovefromproject?: () => Promise<void>;
+		onprojectchange?: (projectId: string | null) => Promise<void>;
+		onretryproject?: () => void;
 	}
 
 	let {
@@ -53,12 +60,17 @@
 		owner,
 		repo,
 		authNext,
+		projectVisible = false,
 		project = null,
+		projects = [],
+		projectLoading = false,
+		projectError = null,
 		canManageProject = false,
 		onclose,
 		onupdated,
 		onprojectfieldchange = async () => {},
-		onremovefromproject = async () => {}
+		onprojectchange = async () => {},
+		onretryproject
 	}: Props = $props();
 
 	interface StateChange {
@@ -525,19 +537,20 @@
 				<IssueSidebar {issue} {owner} {repo} {canEdit} {open} {onupdated} />
 			{/key}
 
-			{#if project}
+			{#if projectVisible}
 				<section class="drawer-block">
 					<h2 class="drawer-block-title">Project</h2>
 					{#key issue.number}
 						<ProjectFields
-							projectTitle={project.projectTitle}
-							projectUrl={project.projectUrl}
-							fields={project.fields}
-							values={project.values}
+							{project}
+							{projects}
+							loading={projectLoading}
+							error={projectError}
 							canManage={canManageProject}
 							{authNext}
 							onfieldchange={onprojectfieldchange}
-							onremove={onremovefromproject}
+							{onprojectchange}
+							onretry={onretryproject}
 						/>
 					{/key}
 				</section>
