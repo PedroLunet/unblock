@@ -1,19 +1,20 @@
 # unblock
 
 A minimalist, open-source PM board for GitHub issues: paste a repository URL and
-see its issues, dependencies, linked pull requests, and its GitHub Projects
-board. No account required for the dependency graph — sign in with GitHub when
-you want private repositories, higher limits, or the project board.
+see its issues, dependencies, linked pull requests, and each issue's GitHub
+Projects fields. No account required for the dependency graph — sign in with
+GitHub when you want private repositories, higher limits, or project field
+editing.
 
 This is a staged build — currently at **Step 2 (infinite dependency canvas)**
-plus inline issue editing and a **GitHub Projects (v2) board**. Paste a
-repository on the home page and get an interactive, auto-laid-out dependency
-graph of its issues (`/[owner]/[repo]`), with filters and a detail drawer. The
-board view mirrors the projects linked to the repository — their own view tabs,
-layouts, grouping and filters — and lets signed-in users work cards, create
-issues, add existing issues and edit issue fields. Blocking relationships come
-exclusively from **GitHub's native issue Relationships attribute** — body text
-and task lists are not parsed. The raw data-verification view lives at `/debug`.
+plus inline issue editing and **GitHub Projects (v2) field controls** in the
+issue drawer. Paste a repository on the home page and get an interactive,
+auto-laid-out dependency graph of its issues (`/[owner]/[repo]`), with filters
+and a detail drawer. Opening an issue shows its project's single-select fields
+(Status and any others) and lets signed-in users change them. Blocking
+relationships come exclusively from **GitHub's native issue Relationships
+attribute** — body text and task lists are not parsed. The raw
+data-verification view lives at `/debug`.
 
 ## Development
 
@@ -46,10 +47,10 @@ they exist, which drowns out real diagnostics. Also run `bun run gen` after a
   scope. Public-only editing asks for `public_repo` (requested when "Allow
   editing issues" is checked, or when you click **Enable editing**); read-only
   sign-in still requests no scopes at all. **Project data** is a separate opt-in:
-  `read:project` lets the app show iterations and project boards, and the
-  broader `project` scope lets it move cards, set fields and remove board items
-  (the "Manage project boards" checkbox, the board's **Enable board editing**
-  action, or the account drawer). GitHub OAuth Apps do not offer a read-only
+  `read:project` lets the app show iterations and project fields, and the
+  broader `project` scope lets it change those fields (the "Edit project fields"
+  checkbox, the drawer's **Enable project editing** action, or the account
+  drawer). GitHub OAuth Apps do not offer a read-only
   private-repo scope, so private access is the broad all-or-nothing `repo`
   scope, which also permits writes.
 
@@ -91,9 +92,6 @@ small quota on repositories with long issue bodies; small payloads fall back to
 localStorage. A separate compact, body-free snapshot is kept next to it so a
 refresh can diff against the board without storing a second full payload; it is
 cleared with the cache on sign-out.
-Project boards use the same one-hour freshness window, but a saved board is
-painted first and revalidated behind it instead of returning to a loading
-screen.
 If the refresh fails, the current board is kept and the error is shown with a
 retry.
 
@@ -123,7 +121,7 @@ issue conversation with a composer at the end.
 
 Every change goes straight to GitHub through a partial GraphQL `updateIssue`
 mutation containing only the changed fields. The result is merged back into the
-board (and its cache/snapshot) without a full refetch, and the canvas only
+graph (and its cache/snapshot) without a full refetch, and the canvas only
 rebuilds if the visible data changed. Closing an issue in open-only scope
 removes it from the canvas, matching the board scope.
 
@@ -132,108 +130,38 @@ show **Enable editing**, which re-runs OAuth with `public_repo`; private-repo
 sessions already hold `repo`, which includes writes. Anonymous visitors get a
 **Sign in to edit** link.
 
-## Project boards
+## Project fields
 
-The board is an optional companion to the graph, never a destination of its own.
-The rail's **Layout** switch either keeps the graph alone or opens a split
-workspace with the graph and the repository's GitHub Projects (v2) board beside
-it (`?view=split`; older `?view=board` links open the same split). It mirrors
-GitHub's project structure: a project header, the project's own **view tabs**
-(Board, Table, Roadmap, and any custom views), and the active view's grouping,
-filter and visible fields. `?view=split&project=<number>&pview=<viewNumber>` is
-linkable, and the last project/view is remembered per repository.
+unblock does not mirror GitHub's project board pages. The dependency graph is
+the workspace; a GitHub Project contributes each issue's **single-select
+fields** (Status and any others the project defines).
 
-- **The graph is always on screen.** On wide canvases the split is side by side;
-  below a comfortable two-pane width it stacks, graph on top and board below.
-  The graph stays mounted across layout changes, so its pan/zoom survives and
-  only the companion pane enters and leaves.
-- **Two floating sheets, one black table — in the split only.** On desktop the
-  split view sits on a black frame: the graph and board are separate warm
-  panels with rounded corners, a 2px gray edge and a tight gap instead of two
-  pages welded together. Side by side, the graph sheet sits flush against the
-  rail — the rail is the table's left edge, so there is no second inset
-  between them. Graph-only keeps its original full-bleed dependency canvas
-  with no window around it. On compact screens the split sheets go full-bleed
-  for vertical space.
-- **The gutter is the resize control.** Drag the gap between the panels to set
-  the graph/board width (or height when stacked); the cursor and a quiet grip
-  appear on hover, the ratio is saved for this browser, `←/→` (or `↑/↓` when
-  stacked) nudge it from the keyboard, and double-clicking the grip restores the
-  54/46 default. Minimum pane widths keep either side from collapsing into a
-  sliver.
-- **The split rail stays collapsed.** In the split layout the desktop
-  navigation is the 56px icon strip: brand, repo, search, layout, filters,
-  refresh, notes and account. Menus float beside it, and search opens a small
-  floating palette rather than widening the rail. Graph-only keeps the original
-  collapsible rail — 300/264px expanded with labels and overview, 64px collapsed
-  — plus the inline search field and collapse control.
-- **Focus is shared.** Selecting an issue in the graph brings its card or row
-  into view on the board and rings it. Selecting a card/row on the board pans
-  and selects the same node on the graph. Both open the same drawer, so the
-  dependency context and the project context describe one issue at a time. The
-  focus outlives the drawer: closing it keeps both rings in place until another
-  issue is chosen or the graph canvas is clicked.
-- **Views are GitHub's, not unblock's.** Each tab uses the layout, group-by
-  field, filter and visible fields configured on GitHub. There is no unblock
-  "Group by" control, and the project view is the source of truth. The rail's
-  issue filters (scope, milestone, iteration, assignee, open PR) stay visible in
-  the split because they still narrow the graph beside the board.
-- **Tabs can be reordered** by dragging a tab (the grip marks it) or with
-  `Alt+←/→` on a focused tab. When a drag starts, the grabbed tab lifts out and
-  the remaining tabs close its space on a light spring; moving between views
-  opens the tab's full-width insertion slot between the nearest tabs. GitHub's
-  GraphQL API exposes view order for reads but no mutation to change a view's
-  position, so this order is saved in the browser per project; GitHub's own tab
-  order is unchanged.
-- **Board layout** renders the view's group-by field as columns (Status by
-  default, plus a trailing **No status** column) and keeps the full drag-to-move
-  behavior.
-- **Table layout** renders the view's visible fields as a table with the issue
-  title, state, assignees, labels, milestone, linked PRs, and project values
-  (single/multi-select, iteration, text, number, date). Rows open the drawer.
-- **Roadmap layout** renders a month timeline using the view's date field (or
-  iteration dates, falling back to issue creation dates). Rows open the drawer.
-- **Cards are the same issue cards** used by the dependency canvas, with the
-  view's non-group, non-built-in project fields as chips in place of the
-  milestone/iteration row. Blocked/resolved counts, labels, linked-PR chips and
-  the selected/closed/merged tones remain.
-- **GitHub view filters are applied server-side** by passing the view's filter
-  to `ProjectV2.items(query:)`. If GitHub rejects a filter, the view loads
-  unfiltered and says so; the rest of the view still works.
-- **New issue** creates the issue on GitHub, adds it to the project and sets the
-  active board column when the view is a board. **Add existing** searches the
-  issues already loaded and links one to the project (or moves it in a board).
-  **Add one** on an empty column does the same.
-- **Remove from project** in the drawer removes the item from the project but
-  never deletes the issue.
-- **Project fields** in the drawer list every single-select field on the item and
-  update them through `updateProjectV2ItemFieldValue` /
-  `clearProjectV2ItemFieldValue`.
-- **Saved boards open instantly.** Project metadata and items are cached in
-  memory and IndexedDB (with a localStorage fallback). A board younger than an
-  hour is used as-is; an older
-  one paints immediately and refreshes in the background (a thin sweep in the
-  view bar), keeping the saved copy if GitHub is unreachable. The project
-  listing is cached separately, and a stale listing refreshes in the
-  background. Hovering or focusing a view tab warms it, and the dependency
-  graph warms the saved board in idle time for repositories already used, so
-  **Layout → Graph + board** is usually a cache hit rather than three network round
-  trips.
-- **Refresh** bypasses the one-hour cache for the project metadata and active
-  view. Moves, additions, removals and issue edits rewrite the active view cache
-  and invalidate the other views' item caches.
-- **Drafts, pull requests and redacted items are counted but not rendered**:
-  unblock cards and rows are issue records. The view says how many were skipped.
-- **Not in this pass**: creating/renaming/deleting views, editing view filters,
-  grouping, sorting or swimlanes, draft-issue editing, column-card reordering,
-  project creation/linking, and comment/label/milestone creation.
-
-Project boards need GitHub sign-in. Viewing needs `read:project`; moving cards,
-creating/adding issues and setting fields need the write `project` scope. The
-view offers **Enable board editing** when the session is read-only; the account
-drawer shows the same access. Project data is never written to unblock's own
-storage beyond the browser's local cache (one hour fresh, up to a week as an
-offline fallback); GitHub remains the source of truth.
+- **In the issue drawer.** Opening an issue signed in with `read:project` loads
+  the repository's linked projects, the issue's current project item, its
+  single-select fields and current values into a **Project** block beside the
+  issue sidebar. The project is a heading-sized dropdown under the small
+  PROJECT label, followed by one compact pill row per single-select field.
+  Both use the same anchored option-menu style. No native selects.
+- **Assign or change the project.** Choosing a linked project assigns the issue
+  to it — or, when the issue is already in another project, adds it to the new
+  project and removes the old item. Choosing **No project** removes it from the
+  current project. The drawer reloads the issue's project state from GitHub
+  after each change and surfaces failures inline. Issues that are not in a
+  project show a **No project** row that opens the same picker; projects with
+  no single-select fields show a short note instead.
+- **Edits go straight to GitHub.** Signed-in sessions with the write `project`
+  scope change each field through `updateProjectV2ItemFieldValue` /
+  `clearProjectV2ItemFieldValue` and project membership through
+  `addProjectV2ItemById` / `deleteProjectV2Item`. Picker menus are keyboard
+  navigable (arrow keys, Escape, outside click) and respect reduced motion.
+- **Field access is explicit.** Reading needs `read:project`; changing fields or
+  membership needs `project`. The block offers **Enable project editing** when
+  the session is read-only, and the account drawer shows the same access.
+  Project data is only fetched for the open issue (cached in memory for the
+  session), never written to unblock's own storage.
+- **Not in this pass:** board, table and roadmap views, view tabs and filters,
+  drag and drop, creating issues, draft-issue editing, and comment/label/
+  milestone creation.
 
 ## Dependency data
 
@@ -269,9 +197,10 @@ Plain issue browsing and editing still work without it.
 - `src/lib/github/` — the data layer: input parsing, native relationship
   mapping, REST (anonymous) and GraphQL (signed-in, via the server proxy)
   loaders, project-iteration extraction, issue edits (`edit.ts`: assignable
-  users, labels, milestones, the partial update mutation), project boards
-  (`projects.ts`: linked projects, fields, items, card moves, issue creation),
-  issue comments (`comments.ts`), the shared GraphQL client (`gql.ts`), the
+  users, labels, milestones, the partial update mutation), project fields
+  (`projects.ts`: one issue's project item and single-select fields, plus the
+  field-value mutations), issue comments (`comments.ts`), the shared GraphQL
+  client (`gql.ts`), the
   local cache (IndexedDB with a localStorage fallback, 1-hour TTL), the compact
   refresh snapshot and diff, and the orchestrator.
 - `src/lib/server/auth.ts` and `src/routes/auth/` — GitHub OAuth, encrypted
@@ -279,10 +208,8 @@ Plain issue browsing and editing still work without it.
 - `src/lib/board/` — the canvas: `graph.ts` (ELK layout + routing, chain
   frames, filters), `IssueNode.svelte`, `ChainFrame.svelte`, `RoundedEdge.svelte`
   (rounded orthogonal bottom→top edges), `BoardCanvas.svelte` (Svelte Flow
-  wrapper), `IssueDrawer.svelte`, `IssueSidebar.svelte`, and the project board:
-  `ProjectBoard.svelte` (project header, view tabs, drag/drop), `ProjectTable.svelte`,
-  `ProjectRoadmap.svelte`, `ProjectFields.svelte`, `IssueComments.svelte`,
-  `CreateIssueDialog.svelte`.
+  wrapper), `BoardNav.svelte` (the collapsible rail), `IssueDrawer.svelte`,
+  `IssueSidebar.svelte`, `ProjectFields.svelte`, and `IssueComments.svelte`.
 - `src/routes/+page.svelte` — entry form (repo URL, optional GitHub sign-in, initial scope).
 - `src/routes/[owner]/[repo]/` — the board route (client-only: `ssr = false`).
 - `src/routes/debug/+page.svelte` — raw data verification view.
