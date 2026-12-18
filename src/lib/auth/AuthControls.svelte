@@ -113,7 +113,7 @@
 			{/if}
 
 			<li class="access-row">
-				<span class="access-label">Project boards</span>
+				<span class="access-label">Project fields</span>
 				{#if hasProjectAccess}
 					<span class="access-state">
 						<Icon name="check" size={12} class="access-check" />
@@ -123,7 +123,7 @@
 					<form method="GET" action={resolve('/auth/github/start')}>
 						<input type="hidden" name="next" value={target} />
 						<input type="hidden" name="projects" value="1" />
-						<button type="submit" class="access-action" aria-label="Enable project boards">
+						<button type="submit" class="access-action" aria-label="Enable project fields">
 							Enable
 						</button>
 					</form>
@@ -131,7 +131,7 @@
 			</li>
 
 			<li class="access-row">
-				<span class="access-label">Board editing</span>
+				<span class="access-label">Project field editing</span>
 				{#if hasBoardWrite}
 					<span class="access-state">
 						<Icon name="check" size={12} class="access-check" />
@@ -141,7 +141,7 @@
 					<form method="GET" action={resolve('/auth/github/start')}>
 						<input type="hidden" name="next" value={target} />
 						<input type="hidden" name="project-write" value="1" />
-						<button type="submit" class="access-action" aria-label="Enable project board editing">
+						<button type="submit" class="access-action" aria-label="Enable project field editing">
 							Enable
 						</button>
 					</form>
@@ -199,7 +199,7 @@
 			<label class="auth-choice">
 				<input type="checkbox" class="auth-check" bind:checked={includeProjects} />
 				<span class="auth-choice-copy">
-					<span class="auth-choice-label">Show project boards</span>
+					<span class="auth-choice-label">Show project fields</span>
 					<span class="auth-choice-hint">Read-only access to GitHub Projects</span>
 				</span>
 			</label>
@@ -207,8 +207,8 @@
 			<label class="auth-choice">
 				<input type="checkbox" class="auth-check" bind:checked={manageBoards} />
 				<span class="auth-choice-copy">
-					<span class="auth-choice-label">Manage project boards</span>
-					<span class="auth-choice-hint">Move cards, set fields and add issues</span>
+					<span class="auth-choice-label">Edit project fields</span>
+					<span class="auth-choice-hint">Set single-select fields on issues</span>
 				</span>
 			</label>
 		</div>
@@ -232,7 +232,7 @@
 			</button>
 			<p class="auth-note">
 				Editing adds <code>public_repo</code>; private repositories add <code>repo</code>; project
-				boards add <code>read:project</code>, or <code>project</code> for board editing.
+				fields add <code>read:project</code>, or <code>project</code> for editing them.
 			</p>
 		</form>
 	{/if}
